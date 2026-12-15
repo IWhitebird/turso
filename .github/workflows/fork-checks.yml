@@ -35,6 +35,14 @@ jobs:
           prefix-key: "v1-fork"
       - name: Build tursopg
         run: make -C postgres/conformance build-tursopg
+      # The binary for local test runs against the fork, so that a laptop
+      # does not build it.
+      - name: Upload tursopg
+        uses: actions/upload-artifact@v4
+        with:
+          name: tursopg-linux-x86_64
+          path: target/release/tursopg
+          retention-days: 14
       - name: Build test runner
         run: make -C postgres/conformance build-runner
       - name: Run tests against tursopg
