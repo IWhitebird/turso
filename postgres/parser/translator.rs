@@ -1571,10 +1571,15 @@ impl PostgreSQLTranslator {
                 )
             )));
         }
-        if alter.missing_ok {
-            return Err(ParseError::not_supported("ALTER TABLE IF EXISTS"));
-        }
-        if cmd.missing_ok {
+        // The session skips ALTER TABLE IF EXISTS of a table that does not
+        // exist, and ADD COLUMN IF NOT EXISTS and DROP COLUMN IF EXISTS that
+        // have nothing to do (see `alter_table_check`).
+        if cmd.missing_ok
+            && !matches!(
+                subtype,
+                AlterTableType::AtAddColumn | AlterTableType::AtDropColumn
+            )
+        {
             return Err(ParseError::not_supported(format!(
                 "ALTER TABLE {} IF [NOT] EXISTS",
                 alter_subtype_name(subtype)
@@ -1921,9 +1926,8 @@ impl PostgreSQLTranslator {
             .ok_or_else(|| ParseError::internal_error("RENAME missing relation"))?;
         let name = self.qualified_name_from_range_var(relation)?;
 
-        if rename.missing_ok {
-            return Err(ParseError::not_supported("ALTER ... IF EXISTS ... RENAME"));
-        }
+        // The session skips ALTER TABLE IF EXISTS ... RENAME of a table that
+        // does not exist (see `alter_table_check`).
         if rename_type == ObjectType::ObjectColumn
             && rename.relation_type != ObjectType::ObjectTable as i32
         {
@@ -10415,6 +10419,94 @@ pub fn create_table_if_not_exists_name(parse_result: &ParseResult) -> Option<ast
     PostgreSQLTranslator::new()
         .qualified_name_from_range_var(relation)
         .ok()
+}
+
+/// What ALTER TABLE with IF EXISTS or IF NOT EXISTS checks before it runs.
+/// PostgreSQL skips the statement, with a notice, when it has nothing to do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AlterTableCheck {
+    pub table: ast::QualifiedName,
+    /// `ALTER TABLE IF EXISTS`: the statement does nothing when the table
+    /// does not exist.
+    pub if_table_exists: bool,
+    /// `ADD COLUMN IF NOT EXISTS`: the statement does nothing when the table
+    /// has this column.
+    pub unless_column_exists: Option<String>,
+    /// `DROP COLUMN IF EXISTS`: the statement does nothing when the table has
+    /// no column of this name.
+    pub if_column_exists: Option<String>,
+}
+
+/// The check of an ALTER TABLE statement, or of a RENAME of a table or of a
+/// column of a table, that is written with IF EXISTS or IF NOT EXISTS.
+pub fn alter_table_check(parse_result: &ParseResult) -> Option<AlterTableCheck> {
+    use pg_query::protobuf::node::Node;
+    use pg_query::protobuf::{AlterTableType, ObjectType};
+
+    let node = parse_result
+        .protobuf
+        .stmts
+        .first()
+        .and_then(|raw| raw.stmt.as_ref())
+        .and_then(|stmt| stmt.node.as_ref())?;
+    let translator = PostgreSQLTranslator::new();
+    match node {
+        Node::AlterTableStmt(alter) => {
+            if alter.objtype != ObjectType::ObjectTable as i32 {
+                return None;
+            }
+            let [command] = alter.cmds.as_slice() else {
+                return None;
+            };
+            let Some(Node::AlterTableCmd(cmd)) = command.node.as_ref() else {
+                return None;
+            };
+            let subtype = AlterTableType::try_from(cmd.subtype).ok()?;
+            let column = |wanted: AlterTableType| -> Option<String> {
+                if !cmd.missing_ok || subtype != wanted {
+                    return None;
+                }
+                match subtype {
+                    AlterTableType::AtAddColumn => match cmd.def.as_ref()?.node.as_ref()? {
+                        Node::ColumnDef(column) => Some(column.colname.clone()),
+                        _ => None,
+                    },
+                    _ => Some(cmd.name.clone()),
+                }
+            };
+            let check = AlterTableCheck {
+                table: translator
+                    .qualified_name_from_range_var(alter.relation.as_ref()?)
+                    .ok()?,
+                if_table_exists: alter.missing_ok,
+                unless_column_exists: column(AlterTableType::AtAddColumn),
+                if_column_exists: column(AlterTableType::AtDropColumn),
+            };
+            let checks_something = check.if_table_exists
+                || check.unless_column_exists.is_some()
+                || check.if_column_exists.is_some();
+            checks_something.then_some(check)
+        }
+        Node::RenameStmt(rename) if rename.missing_ok => {
+            let renames_in_a_table = match ObjectType::try_from(rename.rename_type).ok()? {
+                ObjectType::ObjectTable => true,
+                ObjectType::ObjectColumn => rename.relation_type == ObjectType::ObjectTable as i32,
+                _ => false,
+            };
+            if !renames_in_a_table {
+                return None;
+            }
+            Some(AlterTableCheck {
+                table: translator
+                    .qualified_name_from_range_var(rename.relation.as_ref()?)
+                    .ok()?,
+                if_table_exists: true,
+                unless_column_exists: None,
+                if_column_exists: None,
+            })
+        }
+        _ => None,
+    }
 }
 
 /// For a CREATE INDEX statement without an index name, the name PostgreSQL

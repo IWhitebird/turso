@@ -41,12 +41,13 @@ use turso_pg_parser::sqlstate::{
     SQLSTATE_UNDEFINED_TABLE, SQLSTATE_WRONG_OBJECT_TYPE,
 };
 use turso_pg_parser::translator::{
-    check_enum_labels, create_table_if_not_exists_name, execution_takes_snapshot, frontend_stmt,
-    is_drop_matview, is_information_schema_view, is_tx_exit_stmt, set_transaction_access_mode,
-    unnamed_index_name, unqualified_create_table_name_location, unsupported_alter_enum,
-    FrontendStmt, NameUse, PgCopyFromStmt, PgCreateSchemaStmt, PgDropRelationsStmt,
-    PgDropSchemaStmt, PgGrantStmt, PgGrantTables, PgGrantee, PgSetStmt, PgSetTo, PgSetValue,
-    PgShowStmt, PostgreSQLTranslator, SerialSequence, TranslateResult,
+    alter_table_check, check_enum_labels, create_table_if_not_exists_name,
+    execution_takes_snapshot, frontend_stmt, is_drop_matview, is_information_schema_view,
+    is_tx_exit_stmt, set_transaction_access_mode, unnamed_index_name,
+    unqualified_create_table_name_location, unsupported_alter_enum, FrontendStmt, NameUse,
+    PgCopyFromStmt, PgCreateSchemaStmt, PgDropRelationsStmt, PgDropSchemaStmt, PgGrantStmt,
+    PgGrantTables, PgGrantee, PgSetStmt, PgSetTo, PgSetValue, PgShowStmt, PostgreSQLTranslator,
+    SerialSequence, TranslateResult,
 };
 use turso_pg_parser::ParseError;
 use turso_pg_parser::RegKind;
@@ -624,6 +625,26 @@ fn translate_statement<'a>(
                 .with_query_start_marking(marks_query_start),
             )));
         }
+    }
+    // PostgreSQL skips, with a notice, ALTER TABLE IF EXISTS of a table that
+    // does not exist, ADD COLUMN IF NOT EXISTS of a column that the table has,
+    // and DROP COLUMN IF EXISTS of a column that it does not have.
+    // FIXME(pg-alter-if-exists): The check runs when the statement is
+    // prepared. PostgreSQL decides when the statement runs, as the CREATE
+    // TABLE IF NOT EXISTS skip above does with a deferred recheck.
+    if alter_table_check(&parse_result)
+        .is_some_and(|check| alter_table_does_nothing(&pg_conn.conn, &check))
+    {
+        return Ok(Translation::Prepared(Box::new(
+            crate::Statement::new(noop_statement(&pg_conn.conn)?)
+                .with_result_kind(result_kind)
+                .with_tx_tracking(
+                    Arc::clone(&pg_conn.conn),
+                    Arc::clone(&pg_conn.tx),
+                    TxRole::Other,
+                )
+                .with_query_start_marking(marks_query_start),
+        )));
     }
     refuse_sequences_in_write_from(&pg_conn.conn, &parse_result)?;
     let (sql, parse_result) = resolve_reg_constants(&pg_conn.conn, sql, parse_result)?;
@@ -2091,6 +2112,34 @@ fn no_schema_to_create_in() -> LimboError {
 /// Whether the schema of table `table` already has a table, index, view or
 /// sequence named `name`, which makes PostgreSQL choose another name for a
 /// new index on the table.
+/// Whether ALTER TABLE with `check` has nothing to do: the table does not
+/// exist and the statement says IF EXISTS, or the column it adds or drops is
+/// already there or already gone.
+fn alter_table_does_nothing(
+    conn: &Arc<Connection>,
+    check: &turso_pg_parser::translator::AlterTableCheck,
+) -> bool {
+    let schema = check.table.namespace.as_ref().map(|name| name.as_str());
+    let table = check.table.name.as_str();
+    let Some(namespace) = table_namespace(conn, schema, table) else {
+        return check.if_table_exists;
+    };
+    let has_column = |column: &str| {
+        conn.with_schema(namespace.database_id(), |s| {
+            s.get_table(namespace.target.id, table)
+                .is_some_and(|table| table.get_column_by_name(column).is_some())
+        })
+    };
+    check
+        .unless_column_exists
+        .as_deref()
+        .is_some_and(has_column)
+        || check
+            .if_column_exists
+            .as_deref()
+            .is_some_and(|column| !has_column(column))
+}
+
 fn relation_name_is_taken(
     conn: &Arc<Connection>,
     schema: Option<&str>,

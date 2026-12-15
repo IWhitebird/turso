@@ -524,7 +524,8 @@ pub fn statement_target(parse_result: &ParseResult) -> Option<StatementTarget> {
         NodeRef::CreateFunctionStmt(function) => Some(StatementTarget::FunctionCreatedIn(
             schema_of_name(&function.funcname),
         )),
-        // The translation refuses ALTER TABLE IF EXISTS.
+        // ALTER TABLE IF EXISTS may name a table that does not exist, which
+        // the session skips; core checks the owner when the statement runs.
         NodeRef::AlterTableStmt(alter)
             if alter.objtype == ObjectType::ObjectTable as i32 && !alter.missing_ok =>
         {
@@ -1169,8 +1170,8 @@ mod tests {
             target("CREATE POLICY p ON app.t USING (true)"),
             table(Some("app"), "t")
         );
-        // Core checks CREATE TABLE IF NOT EXISTS, and the translation refuses
-        // the other two.
+        // Core checks CREATE TABLE IF NOT EXISTS and ALTER TABLE IF EXISTS,
+        // and the translation refuses CREATE TEMPORARY TABLE.
         assert_eq!(target("CREATE TABLE IF NOT EXISTS t (x int)"), None);
         assert_eq!(target("CREATE TEMPORARY TABLE t (x int)"), None);
         assert_eq!(target("ALTER TABLE IF EXISTS t ADD COLUMN y int"), None);

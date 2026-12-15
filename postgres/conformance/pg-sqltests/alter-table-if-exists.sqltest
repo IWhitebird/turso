@@ -1,0 +1,63 @@
+# ALTER TABLE with IF EXISTS and IF NOT EXISTS: PostgreSQL skips, with a
+# notice, a statement that has nothing to do, so that a migration can run
+# again.
+
+@database :memory:
+
+test alter-table-if-exists-of-a-missing-table-does-nothing {
+    ALTER TABLE IF EXISTS no_such_table ADD COLUMN a int;
+    ALTER TABLE IF EXISTS no_such_table RENAME TO other_table;
+    ALTER TABLE IF EXISTS no_such_table RENAME COLUMN a TO b;
+    SELECT count(*) FROM pg_class WHERE relname IN ('no_such_table', 'other_table');
+}
+expect {
+    0
+}
+
+test add-column-if-not-exists-adds-a-missing-column {
+    CREATE TABLE ine_add (id int PRIMARY KEY);
+    ALTER TABLE ine_add ADD COLUMN IF NOT EXISTS tier text DEFAULT 'basic' NOT NULL;
+    INSERT INTO ine_add (id) VALUES (1);
+    SELECT id, tier FROM ine_add;
+}
+expect {
+    1|basic
+}
+
+test add-column-if-not-exists-of-a-column-that-exists-does-nothing {
+    CREATE TABLE ine_twice (id int PRIMARY KEY, tier text);
+    INSERT INTO ine_twice VALUES (1, 'premium');
+    ALTER TABLE ine_twice ADD COLUMN IF NOT EXISTS tier text DEFAULT 'basic' NOT NULL;
+    SELECT id, tier FROM ine_twice;
+}
+expect {
+    1|premium
+}
+
+test drop-column-if-exists {
+    CREATE TABLE ie_drop (id int PRIMARY KEY, a int);
+    ALTER TABLE ie_drop DROP COLUMN IF EXISTS b;
+    ALTER TABLE ie_drop DROP COLUMN IF EXISTS a;
+    SELECT count(*) FROM information_schema.columns WHERE table_name = 'ie_drop';
+}
+expect {
+    1
+}
+
+test alter-table-if-exists-renames-a-table-that-exists {
+    CREATE TABLE ie_old (id int PRIMARY KEY);
+    INSERT INTO ie_old VALUES (7);
+    ALTER TABLE IF EXISTS ie_old RENAME TO ie_new;
+    ALTER TABLE IF EXISTS ie_new RENAME COLUMN id TO key;
+    SELECT key FROM ie_new;
+}
+expect {
+    7
+}
+
+test alter-table-without-if-exists-of-a-missing-table-fails {
+    ALTER TABLE no_such_table ADD COLUMN a int;
+}
+@sqlstate 42P01
+expect error {
+}
