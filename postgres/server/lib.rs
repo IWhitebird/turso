@@ -761,6 +761,9 @@ fn resolve_pg_type_for_column(stmt: &turso_pg::Statement, idx: usize) -> Type {
     let Some(info) = stmt.get_column_type_info(idx).ok().flatten() else {
         return Type::TEXT;
     };
+    if let Some(enum_type) = turso_pg::enum_column_type(stmt, idx) {
+        return enum_pg_type(enum_type);
+    }
     // STRUCT and UNION columns live as BLOBs on disk, but exposing them as
     // BYTEA would force clients to deal with raw bytes. Map them to JSONB so
     // libpq/psql/JDBC see structured data they can introspect.
@@ -785,6 +788,28 @@ fn resolve_pg_type_for_column(stmt: &turso_pg::Statement, idx: usize) -> Type {
         base = scalar_pg_type_to_array_type(&base);
     }
     base
+}
+
+/// The type of an enum column with the oid that `pg_type` shows, as
+/// PostgreSQL describes it. A client that does not know the oid reads the
+/// labels as text.
+fn enum_pg_type(enum_type: turso_pg::EnumColumnType) -> Type {
+    use postgres_types::Kind;
+    let element = Type::new(
+        enum_type.name.clone(),
+        enum_type.oid,
+        Kind::Enum(enum_type.labels),
+        "public".to_string(),
+    );
+    match enum_type.array_oid {
+        Some(array_oid) => Type::new(
+            format!("_{}", enum_type.name),
+            array_oid,
+            Kind::Array(element),
+            "public".to_string(),
+        ),
+        None => element,
+    }
 }
 
 /// FIXME(pg-catalog): This hand-codes typarray of pg_type, and sends an array of any type it does not list as text[]. A lookup of typarray in a pg_type table replaces this.
@@ -1891,6 +1916,31 @@ mod tests {
                 Value::from_text("x")
             ]]
         );
+    }
+
+    /// PostgreSQL describes an enum column with the oid of its type, which
+    /// is the oid that pg_type shows. A client then reads the label as text,
+    /// and not by the type of the id that the column stores.
+    #[test]
+    fn enum_column_is_described_with_the_oid_of_its_type() {
+        let conn = memory_connection();
+        conn.execute("CREATE TYPE mood AS ENUM ('sad', 'happy')")
+            .unwrap();
+        conn.execute("CREATE TABLE w (m mood, ms mood[])").unwrap();
+        let mut stmt = conn
+            .prepare("SELECT oid, typarray FROM pg_type WHERE typname = 'mood'")
+            .unwrap();
+        let rows = stmt.run_collect_rows().unwrap();
+        let oid_of = |value: &Value| match value {
+            Value::Numeric(turso_core::Numeric::Integer(oid)) => u32::try_from(*oid).unwrap(),
+            other => panic!("{other:?} is not an oid"),
+        };
+        let (oid, array_oid) = (oid_of(&rows[0][0]), oid_of(&rows[0][1]));
+        let stmt = conn.prepare("SELECT m, ms FROM w").unwrap();
+        let fields = build_field_info(&stmt, &Format::UnifiedText).unwrap();
+        assert_eq!(fields[0].datatype().oid(), oid);
+        assert_eq!(fields[0].datatype().name(), "mood");
+        assert_eq!(fields[1].datatype().oid(), array_oid);
     }
 
     /// PostgreSQL stores the text 'true' of an untyped parameter in a jsonb

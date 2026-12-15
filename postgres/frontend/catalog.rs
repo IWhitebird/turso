@@ -3430,6 +3430,44 @@ pub(crate) fn user_type_oid(name: &str) -> i64 {
             % 10000) as i64
 }
 
+/// The enum type of a result column, as `pg_type` shows it.
+pub struct EnumColumnType {
+    /// `typname` of the enum type.
+    pub name: String,
+    pub oid: u32,
+    pub labels: Vec<String>,
+    /// The oid of the array type when the column is an array of the enum.
+    pub array_oid: Option<u32>,
+}
+
+/// The enum type of result column `index` of `stmt`, or None when the column
+/// is not of an enum type. A column stores the id of each label, so the type
+/// the engine gives it is an integer: a client that reads the column by that
+/// type would read the label as a number.
+pub fn enum_column_type(stmt: &crate::Statement, index: usize) -> Option<EnumColumnType> {
+    let info = stmt.get_column_type_info(index).ok().flatten()?;
+    let schema = stmt.connection().current_schema();
+    let type_def = schema.get_type_def(&info.declared_name, true)?;
+    if type_def.is_builtin {
+        return None;
+    }
+    let labels = type_def
+        .enum_values()?
+        .iter()
+        .map(|value| value.label.clone())
+        .collect();
+    let oid = user_type_oid(type_def.stored_name());
+    Some(EnumColumnType {
+        name: type_def.display_name().to_string(),
+        oid: u32::try_from(oid).expect("the oid of a type of the schema is below 60000"),
+        labels,
+        array_oid: (info.array_dimensions > 0).then(|| {
+            u32::try_from(enum_array_type_oid(oid))
+                .expect("the oid of an enum array type is below 70000")
+        }),
+    })
+}
+
 /// The oid of the array type of the enum type whose oid is `element_oid`.
 /// The oids of the types of the schema are in 50000..60000, and these are in
 /// 60000..70000.
