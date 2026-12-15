@@ -11177,6 +11177,24 @@ pub fn op_function(
                                         &rename_from,
                                         &rename_to,
                                     );
+                                    // A dialect with namespaces stores the
+                                    // table under a mangled name, and the WHERE
+                                    // names it as the statement wrote it.
+                                    let written = |name: &str| {
+                                        crate::namespace::demangle_name(supports_namespaces, name)
+                                            .1
+                                            .to_string()
+                                    };
+                                    let (written_from, written_to) =
+                                        (written(&rename_from), written(&rename_to));
+                                    if written_from != rename_from {
+                                        rewrite_check_expr_table_refs(
+                                            connection.ident_rules(),
+                                            expr,
+                                            &written_from,
+                                            &written_to,
+                                        );
+                                    }
                                 }
 
                                 Some(

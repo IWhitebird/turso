@@ -12,6 +12,7 @@ mod gaps;
 mod namespace;
 mod nested_expressions;
 mod parse_edge_cases;
+mod rename_table;
 mod role;
 mod row_security;
 mod schema_privileges;
