@@ -1,0 +1,72 @@
+# jsonb || jsonb (jsonb_concat) and jsonb_strip_nulls. The keys of these tests
+# sort the same by length and by bytes: tursopg orders the keys of a jsonb
+# object by bytes (see gaps/jsonb-order.sqltest).
+
+@database :memory:
+
+test jsonb-concat-merges-two-objects {
+    SELECT '{"a":1,"b":2}'::jsonb || '{"b":3,"c":4}'::jsonb;
+}
+expect {
+    {"a": 1, "b": 3, "c": 4}
+}
+
+test jsonb-concat-joins-arrays-and-other-values {
+    SELECT '[1,2]'::jsonb || '[3]'::jsonb;
+    SELECT '[1]'::jsonb || '2'::jsonb;
+    SELECT '{"a":1}'::jsonb || '[2]'::jsonb;
+    SELECT '1'::jsonb || '2'::jsonb;
+}
+expect {
+    [1, 2, 3]
+    [1, 2]
+    [{"a": 1}, 2]
+    [1, 2]
+}
+
+test jsonb-concat-reads-a-string-literal-as-jsonb {
+    SELECT '{"a":1}'::jsonb || '{"b":2}';
+}
+expect {
+    {"a": 1, "b": 2}
+}
+
+test jsonb-concat-with-null-is-null {
+    SELECT ('{"a":1}'::jsonb || NULL::jsonb) IS NULL;
+}
+expect {
+    t
+}
+
+test jsonb-strip-nulls-removes-null-fields-at-any-depth {
+    SELECT jsonb_strip_nulls('{"a":null,"b":{"c":null,"d":1},"e":[null,1]}');
+}
+expect {
+    {"b": {"d": 1}, "e": [null, 1]}
+}
+
+test jsonb-strip-nulls-in-arrays {
+    SELECT jsonb_strip_nulls('{"a":null,"e":[null,1,{"f":null}]}', true);
+}
+expect {
+    {"e": [1, {}]}
+}
+
+test jsonb-strip-nulls-keeps-a-null-document {
+    SELECT jsonb_strip_nulls('null');
+}
+expect {
+    null
+}
+
+# A column update that joins new fields with the kept fields that are not
+# null.
+test jsonb-concat-of-stripped-fields-in-an-update {
+    CREATE TABLE items (id int PRIMARY KEY, config jsonb);
+    INSERT INTO items VALUES (1, '{"a":"kept","b":null,"c":1}');
+    UPDATE items SET config = '{"d":2}'::jsonb || jsonb_strip_nulls(jsonb_build_object('a', config -> 'a', 'b', config -> 'b')) WHERE id = 1;
+    SELECT config FROM items;
+}
+expect {
+    {"a": "kept", "d": 2}
+}

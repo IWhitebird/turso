@@ -191,6 +191,18 @@ pub(crate) fn register_functions(options: OpenOptions) -> OpenOptions {
             true,
             |_, _| Ok(Jsonb("{}".to_string())),
         ))
+        .extension_function(pg_scalar_function(
+            "jsonb_strip_nulls",
+            FunctionArity::OneOf(&[1, 2]),
+            true,
+            |_, args| exec_jsonb_strip_nulls(args),
+        ))
+        .extension_function(pg_scalar_function(
+            "jsonb_concat",
+            FunctionArity::Exact(2),
+            true,
+            |_, args| exec_jsonb_concat(&args[0], &args[1]),
+        ))
         .extension_function(
             pg_scalar_function(
                 turso_pg_parser::functions::JSON_AGG_FUNCTION,
@@ -2160,6 +2172,101 @@ fn write_json_argument(
         value => write_json_of_type(connection, value, &type_name.get_value().to_string(), json)?,
     }
     Ok(())
+}
+
+/// `jsonb_strip_nulls(jsonb [, strip_in_arrays])`: the document without the
+/// object fields whose value is null, at any depth, and also without the null
+/// elements of arrays when `strip_in_arrays` is true.
+fn exec_jsonb_strip_nulls(args: &[Register]) -> Result<Option<Jsonb>> {
+    let json = match args[0].get_value() {
+        Value::Null => return Ok(None),
+        Value::Text(json) => json.as_str(),
+        other => {
+            return Err(undefined_function(
+                "jsonb_strip_nulls",
+                &[pg_type_name(other)],
+            ))
+        }
+    };
+    let strip_in_arrays = match args.get(1).map(Register::get_value) {
+        None => false,
+        Some(Value::Null) => return Ok(None),
+        Some(Value::Numeric(Numeric::Integer(flag))) => *flag != 0,
+        Some(other) => {
+            return Err(undefined_function(
+                "jsonb_strip_nulls",
+                &["jsonb", pg_type_name(other)],
+            ))
+        }
+    };
+    let mut document = read_json_document(json)?;
+    strip_null_values(&mut document, strip_in_arrays);
+    let mut text = String::new();
+    write_jsonb_text(&document, &mut text);
+    Ok(Some(Jsonb(text)))
+}
+
+/// Removes the fields of each object in `node` whose value is null, and the
+/// null elements of each array when `strip_in_arrays` is true. The reader of
+/// the document limits its depth, which bounds the recursion.
+fn strip_null_values(node: &mut JsonNode, strip_in_arrays: bool) {
+    match node {
+        JsonNode::Object(fields) => {
+            fields.retain(|(_, value)| !matches!(value, JsonNode::Null));
+            for (_, value) in fields {
+                strip_null_values(value, strip_in_arrays);
+            }
+        }
+        JsonNode::Array(elements) => {
+            if strip_in_arrays {
+                elements.retain(|element| !matches!(element, JsonNode::Null));
+            }
+            for element in elements {
+                strip_null_values(element, strip_in_arrays);
+            }
+        }
+        JsonNode::Null | JsonNode::Bool(_) | JsonNode::Number(_) | JsonNode::String(_) => {}
+    }
+}
+
+/// `jsonb || jsonb` (jsonb_concat): two objects give one object with the
+/// fields of both, a field of the right one replacing the field of the same
+/// name; any other two values give an array of the elements of both, a value
+/// that is not an array counting as an array of itself.
+fn exec_jsonb_concat(left: &Register, right: &Register) -> Result<Option<Jsonb>> {
+    let (left, right) = match (left.get_value(), right.get_value()) {
+        (Value::Null, _) | (_, Value::Null) => return Ok(None),
+        (Value::Text(left), Value::Text(right)) => (left.as_str(), right.as_str()),
+        (left, right) => {
+            return Err(undefined_function(
+                "jsonb_concat",
+                &[pg_type_name(left), pg_type_name(right)],
+            ))
+        }
+    };
+    let joined = match (read_json_document(left)?, read_json_document(right)?) {
+        (JsonNode::Object(mut fields), JsonNode::Object(right_fields)) => {
+            // The reader keeps the last of two fields of one name.
+            fields.extend(right_fields);
+            OpenJsonContainer::Object(fields).into_node()
+        }
+        (left, right) => {
+            let mut elements = json_array_elements_of(left);
+            elements.extend(json_array_elements_of(right));
+            JsonNode::Array(elements)
+        }
+    };
+    let mut text = String::new();
+    write_jsonb_text(&joined, &mut text);
+    Ok(Some(Jsonb(text)))
+}
+
+/// The elements of `node` when it is an array, or `node` alone.
+fn json_array_elements_of(node: JsonNode) -> Vec<JsonNode> {
+    match node {
+        JsonNode::Array(elements) => elements,
+        other => vec![other],
+    }
 }
 
 /// `json_agg(x)`, which the translator writes as this function of

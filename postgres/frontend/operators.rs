@@ -366,10 +366,51 @@ fn jsonb_operator_choice(op: &str, operands: &[OperandType]) -> Option<Result<Op
     let [left, right] = operands else {
         return None;
     };
+    if op == "||" && (is_jsonb(left) || is_jsonb(right)) {
+        // A string literal or a parameter next to a jsonb value is read as
+        // jsonb. `jsonb || text` is the text concatenation of anynonarray.
+        let reads_as_jsonb = |operand: &OperandType| {
+            is_jsonb(operand)
+                || matches!(
+                    operand,
+                    OperandType::StringLiteral(_) | OperandType::Untyped
+                )
+        };
+        if reads_as_jsonb(left) && reads_as_jsonb(right) {
+            return Some(Ok(jsonb_concat_choice(operands)));
+        }
+        return None;
+    }
     if op != "-" || !is_jsonb(left) {
         return None;
     }
     Some(jsonb_delete_choice(right))
+}
+
+/// The row `jsonb || jsonb` of pg_operator, which jsonb_concat runs. A
+/// parameter holds the text it was sent as, and is cast to jsonb.
+fn jsonb_concat_choice(operands: &[OperandType]) -> OperatorChoice {
+    let row = OPERATORS
+        .iter()
+        .find(|row| row.name == "||" && row.left == JSONB && row.right == JSONB)
+        .expect("OPERATORS has the row of jsonb || jsonb");
+    let jsonb = ast::Type {
+        name: "jsonb".to_string(),
+        size: None,
+        array_dimensions: 0,
+    };
+    OperatorChoice::Chosen(ChosenOperator {
+        id: row.oid,
+        operands: vec![jsonb.clone(), jsonb.clone()],
+        cast_operands: operands
+            .iter()
+            .map(|operand| matches!(operand, OperandType::Untyped))
+            .collect(),
+        function: Some(OperatorFunction {
+            name: "jsonb_concat".to_string(),
+            result: jsonb,
+        }),
+    })
 }
 
 fn is_jsonb(operand: &OperandType) -> bool {
