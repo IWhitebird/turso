@@ -6,7 +6,9 @@ name: Fork checks
 on:
   workflow_dispatch:
   push:
-    branches: ["pg-compat"]
+    # check/* branches are throwaway branches, such as a test
+    # without its fix, to see that the test fails.
+    branches: ["pg-compat", "check/**"]
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
