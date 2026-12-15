@@ -546,6 +546,8 @@ fn parse_error_sqlstate(msg: &str) -> &'static str {
         SQLSTATE_INVALID_PARAMETER_VALUE
     } else if msg.starts_with("type ") && msg.ends_with(" already exists") {
         SQLSTATE_DUPLICATE_OBJECT
+    } else if msg.starts_with("duplicate column name: ") {
+        SQLSTATE_DUPLICATE_COLUMN
     } else if is_duplicate_object_error(msg) {
         SQLSTATE_DUPLICATE_TABLE
     } else if msg.starts_with("role \"") && msg.ends_with("\" already exists") {
@@ -877,6 +879,8 @@ mod tests {
             ),
             ("no such function: f", SQLSTATE_UNDEFINED_FUNCTION),
             ("table t already exists", SQLSTATE_DUPLICATE_TABLE),
+            ("duplicate column name: a", SQLSTATE_DUPLICATE_COLUMN),
+            ("duplicate column name: \"a\"", SQLSTATE_DUPLICATE_COLUMN),
             ("type t already exists", SQLSTATE_DUPLICATE_OBJECT),
             ("relation \"t\" already exists", SQLSTATE_DUPLICATE_TABLE),
             ("role \"r\" already exists", SQLSTATE_DUPLICATE_OBJECT),

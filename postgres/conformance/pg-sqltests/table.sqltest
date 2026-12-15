@@ -181,6 +181,24 @@ expect {
     1
 }
 
+# A column that a table already has is a duplicate column (42701), which a
+# migration that runs again can recognize and skip.
+test alter-table-add-column-that-exists {
+    CREATE TABLE dup_add (a int);
+    ALTER TABLE dup_add ADD COLUMN a int;
+}
+@sqlstate 42701
+expect error {
+}
+
+test alter-table-rename-column-to-a-column-that-exists {
+    CREATE TABLE dup_rename (a int, b int);
+    ALTER TABLE dup_rename RENAME COLUMN a TO b;
+}
+@sqlstate 42701
+expect error {
+}
+
 # ---------------------------------------------------------------------------
 # CREATE TABLE AS / SELECT INTO
 # ---------------------------------------------------------------------------
