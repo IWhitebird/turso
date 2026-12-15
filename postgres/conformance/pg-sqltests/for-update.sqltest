@@ -1,0 +1,44 @@
+# SELECT ... FOR UPDATE and FOR SHARE. tursopg takes no row lock: a
+# transaction that writes a row that another open transaction wrote fails
+# with 40001 instead of waiting, and no update is lost.
+
+@database :memory:
+
+setup accounts {
+    CREATE TABLE accounts (id int PRIMARY KEY, balance int);
+    INSERT INTO accounts VALUES (1, 100), (2, 50);
+}
+
+@setup accounts
+test for-update-in-a-transaction-reads-and-updates-the-row {
+    BEGIN;
+    SELECT balance FROM accounts WHERE id = 1 FOR UPDATE;
+    UPDATE accounts SET balance = balance - 10 WHERE id = 1;
+    COMMIT;
+    SELECT id, balance FROM accounts ORDER BY id;
+}
+expect {
+    100
+    1|90
+    2|50
+}
+
+@setup accounts
+test lock-strengths-and-of {
+    SELECT id FROM accounts WHERE id = 2 FOR SHARE;
+    SELECT id FROM accounts WHERE id = 2 FOR NO KEY UPDATE OF accounts;
+    SELECT id FROM accounts WHERE id = 2 FOR KEY SHARE;
+}
+expect {
+    2
+    2
+    2
+}
+
+@setup accounts
+test for-update-with-group-by-is-refused {
+    SELECT id, count(*) FROM accounts GROUP BY id FOR UPDATE;
+}
+@sqlstate 0A000
+expect error {
+}

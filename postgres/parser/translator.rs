@@ -2822,11 +2822,7 @@ impl PostgreSQLTranslator {
             ));
         }
 
-        if !select.locking_clause.is_empty() {
-            return Err(ParseError::not_supported(
-                "SELECT ... FOR UPDATE / FOR SHARE",
-            ));
-        }
+        check_locking_clause(select)?;
 
         if is_set_operation(select) {
             return self.translate_set_operation(select);
@@ -3060,11 +3056,7 @@ impl PostgreSQLTranslator {
                 "SELECT ... INTO is not allowed here",
             ));
         }
-        if !select.locking_clause.is_empty() {
-            return Err(ParseError::not_supported(
-                "SELECT ... FOR UPDATE / FOR SHARE",
-            ));
-        }
+        check_locking_clause(select)?;
 
         if is_values(select) {
             refuse_untyped_values_column(select)?;
@@ -12707,6 +12699,45 @@ fn refuse_untyped_values_column(stmt: &pg_query::protobuf::SelectStmt) -> Result
     Ok(())
 }
 
+/// Accepts FOR UPDATE, FOR NO KEY UPDATE, FOR SHARE and FOR KEY SHARE that
+/// wait for the lock, with or without OF. NOWAIT and SKIP LOCKED are refused,
+/// and so is a clause with GROUP BY, HAVING, DISTINCT or a set operation,
+/// which PostgreSQL refuses too.
+// FIXME(pg-row-locks): tursopg takes no row lock. A transaction that writes a
+// row that another open transaction has written fails with 40001 (write-write
+// conflict), where PostgreSQL's lock makes it wait and read the row again. No
+// update is lost either way.
+fn check_locking_clause(select: &pg_query::protobuf::SelectStmt) -> Result<(), ParseError> {
+    use pg_query::protobuf::node::Node;
+    use pg_query::protobuf::{LockWaitPolicy, SetOperation};
+
+    if select.locking_clause.is_empty() {
+        return Ok(());
+    }
+    for clause in &select.locking_clause {
+        let Some(Node::LockingClause(clause)) = &clause.node else {
+            return Err(ParseError::internal_error(
+                "a locking clause is not a LockingClause",
+            ));
+        };
+        if clause.wait_policy != LockWaitPolicy::LockWaitBlock as i32 {
+            return Err(ParseError::not_supported(
+                "SELECT ... FOR UPDATE NOWAIT or SKIP LOCKED",
+            ));
+        }
+    }
+    if !select.group_clause.is_empty()
+        || select.having_clause.is_some()
+        || !select.distinct_clause.is_empty()
+        || select.op() != SetOperation::SetopNone
+    {
+        return Err(ParseError::not_supported(
+            "SELECT ... FOR UPDATE with GROUP BY, HAVING, DISTINCT or a set operation",
+        ));
+    }
+    Ok(())
+}
+
 fn has_own_select_clauses(stmt: &pg_query::protobuf::SelectStmt) -> bool {
     !stmt.sort_clause.is_empty()
         || stmt.limit_count.is_some()
@@ -17148,14 +17179,26 @@ mod tests {
     }
 
     #[test]
-    fn fail_closed_locking_clause() {
+    fn locking_clause_that_waits_is_accepted() {
         for sql in [
             "SELECT * FROM t FOR UPDATE",
+            "SELECT * FROM t WHERE id = 1 FOR SHARE",
+            "SELECT * FROM t FOR NO KEY UPDATE OF t",
+            "SELECT * FROM t FOR KEY SHARE",
+            "SELECT * FROM (SELECT * FROM t FOR UPDATE) s",
+        ] {
+            assert_translates(sql);
+        }
+    }
+
+    #[test]
+    fn fail_closed_locking_clause() {
+        for sql in [
             "SELECT * FROM t FOR SHARE NOWAIT",
             "SELECT * FROM t ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED",
-            "SELECT * FROM t FOR NO KEY UPDATE OF t",
             "(SELECT a FROM t FOR UPDATE) UNION SELECT 1",
-            "SELECT * FROM (SELECT * FROM t FOR UPDATE) s",
+            "SELECT a FROM t GROUP BY a FOR UPDATE",
+            "SELECT DISTINCT a FROM t FOR UPDATE",
         ] {
             assert_not_supported(sql, "FOR UPDATE");
         }

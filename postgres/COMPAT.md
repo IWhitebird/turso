@@ -544,8 +544,8 @@ that pair, so Turso accepts a comparison that PostgreSQL rejects.
 | regexp_count, regexp_instr, regexp_like | ❌ Not supported | Regex *operators* (`~`, `~*`, SIMILAR TO) work |
 | Return OLD and NEW values from modified rows | ❌ Not supported | |
 | Row-wise comparison | ❌ Not supported | Row constructors `(a,b) < (c,d)` fail to translate |
-| SELECT ... FOR UPDATE/SHARE | ❌ Not supported | Rejected |
-| SELECT FOR NO KEY UPDATE/SELECT FOR KEY SHARE lock modes | ❌ Not supported | Rejected |
+| SELECT ... FOR UPDATE/SHARE | 🟡 Partial | Accepted without a row lock, with or without OF, except with GROUP BY, HAVING, DISTINCT or a set operation, which PostgreSQL refuses too. A transaction that writes a row that another open transaction has written fails with 40001 (write-write conflict), where PostgreSQL's lock makes it wait and read the row again; no update is lost |
+| SELECT FOR NO KEY UPDATE/SELECT FOR KEY SHARE lock modes | 🟡 Partial | Accepted without a lock, as FOR UPDATE is |
 | interval data type | 🟡 Partial | Registered type, stored as PostgreSQL stores it; input of every `interval_in` form, the postgres output style, the comparisons and the arithmetic operators of `pg_operator`, `age`, `justify_*` and `make_interval`. No type modifier, no array, no `sum` or `avg` over a window; see the date and time paragraph above. |
 | SYSTEM_USER | ❌ Not supported | current_user, current_role and session_user are supported |
 | TABLE statement | ✅ Supported | |
