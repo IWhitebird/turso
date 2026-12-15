@@ -1,0 +1,82 @@
+name: Fork checks
+
+# The full checks of the pg-compat branch, on GitHub's own runners: the
+# upstream workflows run on Blacksmith runners, which a fork does not have.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["pg-compat"]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # With CI set, the Makefiles build the test tools with --release. These are
+  # not shipped binaries: they build faster without LTO.
+  CARGO_PROFILE_RELEASE_LTO: "false"
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+
+jobs:
+  postgres-conformance:
+    name: PostgreSQL conformance (tursopg and PostgreSQL 18)
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: "v1-fork"
+      - name: Build tursopg
+        run: make -C postgres/conformance build-tursopg
+      - name: Build test runner
+        run: make -C postgres/conformance build-runner
+      - name: Run tests against tursopg
+        run: make -C postgres/conformance run
+      - name: Run tests against PostgreSQL 18
+        if: ${{ !cancelled() }}
+        run: make -C postgres/conformance run-postgres
+
+  postgres-unit-tests:
+    name: Unit tests of the PostgreSQL crates
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: "v1-fork"
+      - name: Run tests
+        run: cargo test -p turso_pg -p turso_pg_parser -p turso_pg_server -p turso_pg_typing
+
+  sqlite-conformance:
+    name: SQLite conformance (the fork changes core)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: "v1-fork"
+      - name: Build test runner
+        run: make -C sqlite/conformance build-runner
+      - name: Run tests
+        run: make -C sqlite/conformance run-rust
+
+  lint:
+    name: Format and Clippy
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: "v1-fork"
+      - name: Format
+        run: cargo fmt --check
+      - name: Clippy
+        run: cargo clippy --workspace --all-features --all-targets -- --deny=warnings
