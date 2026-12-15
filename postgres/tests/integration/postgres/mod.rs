@@ -1,6 +1,7 @@
 mod alter_table_add_constraint;
 mod catalog;
 mod classes;
+mod concurrent_writes;
 mod copy;
 mod cross_schema_foreign_keys;
 mod descriptions;

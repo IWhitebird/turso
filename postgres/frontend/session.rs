@@ -56,6 +56,12 @@ use turso_pg_parser::StatementTarget;
 use crate::copy::parse_copy_text_format;
 use turso_core::SessionRole;
 
+/// How long a statement waits for the write lock that another session holds
+/// before it fails with 55P03. PostgreSQL waits for a row lock as long as
+/// lock_timeout says, which is forever by default; a session that waits
+/// forever here would hang when the session that holds the lock waits for it.
+const WRITE_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+
 #[derive(Clone)]
 pub struct PgConnection {
     inner: Arc<PgConnectionInner>,
@@ -200,6 +206,7 @@ impl PgConnection {
         opts: turso_core::ConnectOpts,
     ) -> crate::Result<Self> {
         let conn = db.connect_with_hooks(opts, Arc::new(PgSessionState::default()))?;
+        conn.set_busy_timeout(WRITE_LOCK_WAIT);
         refuse_tables_in_no_schema(&conn)?;
         set_search_path(&conn, None, SettingScope::Session)?;
         Ok(Self {

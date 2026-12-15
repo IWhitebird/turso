@@ -511,9 +511,10 @@ impl Statement {
             match self.step()? {
                 StepResult::Done => return Ok(()),
                 StepResult::Row => callback(self.row().expect("row should be present"))?,
-                StepResult::IO | StepResult::Yield | StepResult::Sleep { .. } => {
-                    self._io().step()?
-                }
+                // The write lock is held by another session: wait as the busy
+                // handler says, then try again.
+                StepResult::Sleep { duration } => std::thread::sleep(duration),
+                StepResult::IO | StepResult::Yield => self._io().step()?,
                 StepResult::Interrupt => return Err(LimboError::Interrupt.into()),
                 StepResult::Busy => return Err(LimboError::Busy.into()),
             }
@@ -568,7 +569,8 @@ impl Statement {
             match self.step()? {
                 StepResult::Done => return Ok(None),
                 StepResult::Row => return Ok(Some(self.row().expect("row should be present"))),
-                StepResult::IO | StepResult::Yield | StepResult::Sleep { .. } => {
+                StepResult::Sleep { duration } => std::thread::sleep(duration),
+                StepResult::IO | StepResult::Yield => {
                     pre_io()?;
                     self._io().step()?;
                     post_io()?;

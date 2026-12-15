@@ -61,7 +61,7 @@ jobs:
         with:
           prefix-key: "v1-fork"
       - name: Run tests
-        run: cargo test -p turso_pg -p turso_pg_parser -p turso_pg_server -p turso_pg_typing
+        run: cargo test -p turso_pg -p turso_pg_parser -p turso_pg_server -p turso_pg_typing -p turso_pg_tests
 
   sqlite-conformance:
     name: SQLite conformance (the fork changes core)
