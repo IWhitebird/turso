@@ -5,7 +5,10 @@ use crate::error::{not_supported, sqlstate_error, sqlstate_error_with_hint};
 use crate::functions::undefined_function;
 use crate::operators::{engine_type_oid, operand_type_name};
 use crate::procs::{is_resolved, proc_with_oid, procs_named, Proc, UNIMPLEMENTED_SOURCES};
-use crate::resolve::{resolve_function, ArgCoercion, ArgType, PgCatalog, Resolution, ResolveError};
+use crate::resolve::{
+    resolve_function, ArgCoercion, ArgType, PgCatalog, Reason, Resolution, ResolveError,
+    ResolvedCall,
+};
 use turso_core::ast;
 use turso_core::dialect::{ChosenFunction, FunctionChoice, OperandType};
 use turso_core::{LimboError, Result};
@@ -48,12 +51,16 @@ pub(crate) fn choose(name: &str, arguments: &[OperandType]) -> Result<Option<Fun
             None => return Err(no_function()),
         }
     }
+    let given = argument_types.len();
     let call = match resolve_function(
         &PgCatalog,
         crate::resolve::FunctionName::built_in(name),
         &argument_types,
     ) {
         Resolution::Resolved(call) => call,
+        Resolution::Unsupported(Reason::Defaults) if TAKES_OMITTED_DEFAULTS.contains(&name) => {
+            resolve_with_defaults(name, &mut argument_types)?
+        }
         Resolution::Unsupported(reason) => {
             return Err(not_supported(format!(
                 "{name}() with arguments of these types ({reason:?})"
@@ -71,8 +78,8 @@ pub(crate) fn choose(name: &str, arguments: &[OperandType]) -> Result<Option<Fun
             "{name}() with arguments of these types"
         )));
     }
-    let mut cast_args = Vec::with_capacity(call.coercions.len());
-    for (coercion, &parameter) in call.coercions.iter().zip(&call.parameter_types) {
+    let mut cast_args = Vec::with_capacity(given);
+    for (coercion, &parameter) in call.coercions.iter().zip(&call.parameter_types).take(given) {
         cast_args.push(match coercion {
             ArgCoercion::None => None,
             _ => Some(cast_type(parameter).ok_or_else(|| {
@@ -85,6 +92,45 @@ pub(crate) fn choose(name: &str, arguments: &[OperandType]) -> Result<Option<Fun
         cast_args,
         cast_result: None,
     })))
+}
+
+/// The functions whose implementation takes a call without its trailing
+/// parameters that have defaults, and uses the defaults itself.
+// FIXME(pg-defaults): The resolver leaves a call that omits parameters with
+// defaults to the frontend (Reason::Defaults). Resolving such calls, with the
+// defaults of pg_proc.proargdefaults written into the call, replaces this list.
+const TAKES_OMITTED_DEFAULTS: &[&str] = &["jsonb_strip_nulls"];
+
+/// Resolves a call of `name` that omits trailing parameters with defaults as
+/// the call that also gives them, by the types of those parameters. The
+/// function runs with the arguments of the call only.
+fn resolve_with_defaults(name: &str, argument_types: &mut Vec<ArgType>) -> Result<ResolvedCall> {
+    let given = argument_types.len();
+    let rows: Vec<_> = procs_named(name)
+        .iter()
+        .filter(|row| row.arg_types.len() > given)
+        .collect();
+    let [row] = rows.as_slice() else {
+        return Err(not_supported(format!(
+            "{name}() with arguments of these types (Defaults)"
+        )));
+    };
+    argument_types.extend(
+        row.arg_types[given..]
+            .iter()
+            .map(|&oid| ArgType::Known(oid)),
+    );
+    match resolve_function(
+        &PgCatalog,
+        crate::resolve::FunctionName::built_in(name),
+        argument_types,
+    ) {
+        Resolution::Resolved(call) => Ok(call),
+        Resolution::Unsupported(reason) => Err(not_supported(format!(
+            "{name}() with arguments of these types ({reason:?})"
+        ))),
+        Resolution::Error(error) => Err(resolve_error(&error)),
+    }
 }
 
 /// The `prosrc` of the row of `name` that a call with `arg_count` arguments

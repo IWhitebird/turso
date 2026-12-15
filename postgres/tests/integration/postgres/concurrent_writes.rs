@@ -25,7 +25,7 @@ fn concurrent_inserts_of_several_sessions_wait_for_the_write_lock() {
                     (0..ROWS)
                         .filter_map(|row| {
                             let id = session * ROWS + row;
-                            conn.execute(&format!("INSERT INTO w VALUES ({id})"))
+                            conn.execute(format!("INSERT INTO w VALUES ({id})"))
                                 .err()
                                 .map(|error| format!("insert {id}: {error}"))
                         })

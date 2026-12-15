@@ -16607,12 +16607,14 @@ mod tests {
 
     #[test]
     fn fail_closed_alter_table_if_exists_and_cascade() {
-        assert_not_supported("ALTER TABLE IF EXISTS t ADD COLUMN a int", "IF EXISTS");
+        // The session skips these when they have nothing to do.
+        assert_translates("ALTER TABLE IF EXISTS t ADD COLUMN a int");
+        assert_translates("ALTER TABLE t ADD COLUMN IF NOT EXISTS a int");
+        assert_translates("ALTER TABLE t DROP COLUMN IF EXISTS a");
         assert_not_supported(
-            "ALTER TABLE t ADD COLUMN IF NOT EXISTS a int",
+            "ALTER TABLE t ALTER COLUMN IF EXISTS a SET NOT NULL",
             "IF [NOT] EXISTS",
         );
-        assert_not_supported("ALTER TABLE t DROP COLUMN IF EXISTS a", "IF [NOT] EXISTS");
         assert_not_supported("ALTER TABLE t DROP COLUMN a CASCADE", "CASCADE");
         assert_translates("ALTER TABLE t DROP COLUMN a RESTRICT");
     }
@@ -16781,8 +16783,9 @@ mod tests {
             "ALTER VIEW v RENAME COLUMN a TO b",
             "ALTER VIEW ... RENAME COLUMN",
         );
-        assert_not_supported("ALTER TABLE IF EXISTS t RENAME TO u", "IF EXISTS");
-        assert_not_supported("ALTER TABLE IF EXISTS t RENAME COLUMN a TO b", "IF EXISTS");
+        // The session skips these when the table does not exist.
+        assert_translates("ALTER TABLE IF EXISTS t RENAME TO u");
+        assert_translates("ALTER TABLE IF EXISTS t RENAME COLUMN a TO b");
         assert_translates("ALTER TABLE t RENAME COLUMN a TO b");
         assert_translates("ALTER TABLE t RENAME TO u");
     }
