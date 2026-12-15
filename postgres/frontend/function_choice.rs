@@ -38,7 +38,7 @@ enum NumericRow {
 }
 
 /// FIXME(pg-catalog): This is the list of rows of pg_proc that take a numeric and that tursopg runs. A call with a numeric argument and no row here is refused, as a call with no row in pg_proc is. A lookup of the argument types in pg_proc replaces the list.
-const NUMERIC_ROWS: [(&str, NumericRow); 53] = [
+const NUMERIC_ROWS: [(&str, NumericRow); 59] = [
     ("coalesce", NumericRow::PassThrough),
     ("ifnull", NumericRow::PassThrough),
     ("nullif", NumericRow::PassThrough),
@@ -54,6 +54,12 @@ const NUMERIC_ROWS: [(&str, NumericRow); 53] = [
     ("unlikely", NumericRow::PassThrough),
     ("to_json", NumericRow::PassThrough),
     ("to_jsonb", NumericRow::PassThrough),
+    ("json_build_array", NumericRow::PassThrough),
+    ("json_build_object", NumericRow::PassThrough),
+    ("jsonb_build_array", NumericRow::PassThrough),
+    ("jsonb_build_object", NumericRow::PassThrough),
+    ("__pg_json_agg", NumericRow::PassThrough),
+    ("__pg_jsonb_agg", NumericRow::PassThrough),
     // The engine's constructor of a record, which keeps each field as it is.
     ("record", NumericRow::PassThrough),
     ("jsonb_field", NumericRow::PassThrough),

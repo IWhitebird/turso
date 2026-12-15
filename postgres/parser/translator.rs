@@ -5872,6 +5872,24 @@ impl PostgreSQLTranslator {
             args
         };
 
+        if let Some(json_agg) = json_agg_function(&func_name, args.len()) {
+            if filter_over.over_clause.is_some() {
+                return Err(ParseError::not_supported(format!(
+                    "{func_name}() as a window function"
+                )));
+            }
+            let values = ast::Expr::FunctionCall {
+                name: exact_name("array_agg"),
+                distinctness,
+                args,
+                order_by,
+                within_group,
+                filter_over,
+                schema_expr: Default::default(),
+            };
+            return Ok(function_call(json_agg, vec![values]));
+        }
+
         Ok(ast::Expr::FunctionCall {
             name: exact_name(func_name),
             distinctness,
@@ -12110,6 +12128,21 @@ fn deparse_default_expr(node: &pg_query::protobuf::Node) -> Option<String> {
             type_cast.arg.as_deref().and_then(deparse_default_expr)
         }
         _ => None,
+    }
+}
+
+/// The function that writes the values of `json_agg(x)` or `jsonb_agg(x)`
+/// when `name` is one of them with one argument, or None.
+fn json_agg_function(name: &str, arg_count: usize) -> Option<&'static str> {
+    if arg_count != 1 {
+        return None;
+    }
+    if name.eq_ignore_ascii_case("json_agg") {
+        Some(crate::functions::JSON_AGG_FUNCTION)
+    } else if name.eq_ignore_ascii_case("jsonb_agg") {
+        Some(crate::functions::JSONB_AGG_FUNCTION)
+    } else {
+        None
     }
 }
 

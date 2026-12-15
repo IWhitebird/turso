@@ -76,6 +76,16 @@ pub fn is_system_column(name: &str) -> bool {
 pub const GREATEST_FUNCTION: &str = "__pg_greatest";
 pub const LEAST_FUNCTION: &str = "__pg_least";
 
+/// The calls that the translator writes for `json_agg(x)` and `jsonb_agg(x)`:
+/// `__pg_json_agg(array_agg(x))`. The engine collects the values with
+/// array_agg, which keeps ORDER BY, DISTINCT and FILTER, and this function
+/// writes the array as json_agg writes its values.
+// FIXME(pg-aggregate): PostgreSQL runs json_agg with json_agg_transfn and
+// json_agg_finalfn of pg_aggregate. Aggregates of pg_aggregate that the
+// frontend runs, with the types of their arguments, replace these names.
+pub const JSON_AGG_FUNCTION: &str = "__pg_json_agg";
+pub const JSONB_AGG_FUNCTION: &str = "__pg_jsonb_agg";
+
 /// The built-in function called `name`, compared without regard to case.
 pub fn pg_func(name: &str) -> Option<&'static PgFunc> {
     PG_FUNCS.get(name.to_ascii_lowercase().as_str())

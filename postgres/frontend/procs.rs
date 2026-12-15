@@ -219,7 +219,17 @@ pub(crate) const PROCS: &[Proc] = procs![
     (2803, "count", "a", false, false, false, "i", "s", 1.0, 0.0, 0, &[], 20, "aggregate_dummy"),
     (3058, "concat", "f", false, false, false, "s", "s", 1.0, 0.0, 2276, &[2276], 25, "text_concat"),
     (3059, "concat_ws", "f", false, false, false, "s", "s", 1.0, 0.0, 2276, &[25, 2276], 25, "text_concat_ws"),
+    (3175, "json_agg", "a", false, false, false, "s", "s", 1.0, 0.0, 0, &[2283], 114, "aggregate_dummy"),
     (3179, "cardinality", "f", false, true, false, "i", "s", 1.0, 0.0, 0, &[2277], 23, "array_cardinality"),
+    (3198, "json_build_array", "f", false, false, false, "s", "s", 1.0, 0.0, 2276, &[2276], 114, "json_build_array"),
+    (3199, "json_build_array", "f", false, false, false, "s", "s", 1.0, 0.0, 0, &[], 114, "json_build_array_noargs"),
+    (3200, "json_build_object", "f", false, false, false, "s", "s", 1.0, 0.0, 2276, &[2276], 114, "json_build_object"),
+    (3201, "json_build_object", "f", false, false, false, "s", "s", 1.0, 0.0, 0, &[], 114, "json_build_object_noargs"),
+    (3267, "jsonb_agg", "a", false, false, false, "s", "s", 1.0, 0.0, 0, &[2283], 3802, "aggregate_dummy"),
+    (3271, "jsonb_build_array", "f", false, false, false, "s", "s", 1.0, 0.0, 2276, &[2276], 3802, "jsonb_build_array"),
+    (3272, "jsonb_build_array", "f", false, false, false, "s", "s", 1.0, 0.0, 0, &[], 3802, "jsonb_build_array_noargs"),
+    (3273, "jsonb_build_object", "f", false, false, false, "s", "s", 1.0, 0.0, 2276, &[2276], 3802, "jsonb_build_object"),
+    (3274, "jsonb_build_object", "f", false, false, false, "s", "s", 1.0, 0.0, 0, &[], 3802, "jsonb_build_object_noargs"),
     (3425, "pg_partition_ancestors", "f", false, true, true, "v", "s", 1.0, 10.0, 0, &[2205], 2205, "pg_partition_ancestors"),
     (3461, "make_timestamp", "f", false, true, false, "i", "s", 1.0, 0.0, 0, &[23, 23, 23, 23, 23, 701], 1114, "make_timestamp"),
     (3462, "make_timestamptz", "f", false, true, false, "s", "s", 1.0, 0.0, 0, &[23, 23, 23, 23, 23, 701], 1184, "make_timestamptz"),
@@ -272,6 +282,14 @@ const NATIVE_SOURCES: &[&str] = &[
 /// The `prosrc` of the functions that the frontend implements under that
 /// name, and that the resolver chooses the row of.
 const RESOLVED_SOURCES: &[&str] = &[
+    "json_build_array",
+    "json_build_array_noargs",
+    "json_build_object",
+    "json_build_object_noargs",
+    "jsonb_build_array",
+    "jsonb_build_array_noargs",
+    "jsonb_build_object",
+    "jsonb_build_object_noargs",
     "timestamp_trunc",
     "timestamptz_trunc",
     "timestamptz_trunc_zone",
@@ -448,8 +466,19 @@ pub(crate) const LEGACY_FUNCTIONS: &[&str] = &[
 /// Whether a function of this name may be registered: it is resolved, or it is
 /// one of the legacy functions.
 pub(crate) fn may_register(name: &str) -> bool {
-    RESOLVED_SOURCES.contains(&name) || is_resolved(name) || LEGACY_FUNCTIONS.contains(&name)
+    RESOLVED_SOURCES.contains(&name)
+        || is_resolved(name)
+        || LEGACY_FUNCTIONS.contains(&name)
+        || TRANSLATOR_FUNCTIONS.contains(&name)
 }
+
+/// The functions that only the translator writes, in place of a node or an
+/// aggregate of PostgreSQL that the engine has no form of. PostgreSQL has no
+/// function of these names.
+const TRANSLATOR_FUNCTIONS: &[&str] = &[
+    turso_pg_parser::functions::JSON_AGG_FUNCTION,
+    turso_pg_parser::functions::JSONB_AGG_FUNCTION,
+];
 
 /// The `prosrc` of the resolved rows that the frontend does not implement.
 pub(crate) const UNIMPLEMENTED_SOURCES: &[&str] = &[

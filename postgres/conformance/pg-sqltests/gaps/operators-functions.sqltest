@@ -488,51 +488,39 @@ expect @tursopg error {}
 
 # B-63: json_build_object
 @setup t_id_s_n_arr_ia_j_ok_with_rows
-@compat-gap "function:json_build_object"
 test json-build-object {
     SELECT json_build_object('id', id, 's', s) FROM t WHERE id = 1;
 }
 expect {
     {"id" : 1, "s" : "abc"}
 }
-@sqlstate 42883
-expect @tursopg error {}
 
 # B-64: jsonb_build_object
 @setup t_id_s_n_arr_ia_j_ok_with_rows
-@compat-gap "function:jsonb_build_object"
 test jsonb-build-object {
     SELECT jsonb_build_object('id', id, 's', s) FROM t WHERE id = 1;
 }
 expect {
     {"s": "abc", "id": 1}
 }
-@sqlstate 42883
-expect @tursopg error {}
 
 # B-65: json_agg
 @setup t_id_s_n_arr_ia_j_ok_with_rows
-@compat-gap "function:json_agg"
 test json-agg {
     SELECT json_agg(id ORDER BY id) FROM t;
 }
 expect {
     [1, 2, 3, 4]
 }
-@sqlstate 42883
-expect @tursopg error {}
 
 # B-66: jsonb_agg
 @setup t_id_s_n_arr_ia_j_ok_with_rows
-@compat-gap "function:jsonb_agg"
 test jsonb-agg {
     SELECT jsonb_agg(id ORDER BY id) FROM t;
 }
 expect {
     [1, 2, 3, 4]
 }
-@sqlstate 42883
-expect @tursopg error {}
 
 # B-70: array_to_json
 @setup t_id_s_n_arr_ia_j_ok_with_rows
@@ -557,15 +545,12 @@ expect @tursopg error {}
 
 # B-72: coalesce(json_agg(...), '[]')
 @setup t_id_s_n_arr_ia_j_ok_with_rows
-@compat-gap "function:json_agg"
 test coalesce-json-agg {
     SELECT coalesce(json_agg(id), '[]') FROM t WHERE id > 99;
 }
 expect {
     []
 }
-@sqlstate 42883
-expect @tursopg error {}
 
 # B-73: count(*) OVER ()
 @setup t_id_s_n_arr_ia_j_ok_with_rows

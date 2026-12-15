@@ -31,9 +31,9 @@ use turso_pg_parser::sqlstate::{
     SQLSTATE_ARRAY_SUBSCRIPT_ERROR, SQLSTATE_FEATURE_NOT_SUPPORTED, SQLSTATE_INTERNAL_ERROR,
     SQLSTATE_INVALID_ESCAPE_SEQUENCE, SQLSTATE_INVALID_PARAMETER_VALUE,
     SQLSTATE_INVALID_ROW_COUNT_IN_LIMIT_CLAUSE, SQLSTATE_INVALID_ROW_COUNT_IN_RESULT_OFFSET_CLAUSE,
-    SQLSTATE_INVALID_TEXT_REPRESENTATION, SQLSTATE_NUMERIC_VALUE_OUT_OF_RANGE,
-    SQLSTATE_STATEMENT_TOO_COMPLEX, SQLSTATE_UNDEFINED_FUNCTION, SQLSTATE_UNDEFINED_OBJECT,
-    SQLSTATE_UNTRANSLATABLE_CHARACTER,
+    SQLSTATE_INVALID_TEXT_REPRESENTATION, SQLSTATE_NULL_VALUE_NOT_ALLOWED,
+    SQLSTATE_NUMERIC_VALUE_OUT_OF_RANGE, SQLSTATE_STATEMENT_TOO_COMPLEX,
+    SQLSTATE_UNDEFINED_FUNCTION, SQLSTATE_UNDEFINED_OBJECT, SQLSTATE_UNTRANSLATABLE_CHARACTER,
 };
 
 /// Registers one native scalar function per name. Each body is a Rust
@@ -124,6 +124,95 @@ pub(crate) fn register_functions(options: OpenOptions) -> OpenOptions {
             )
             .receiving_argument_types()
             .taking_records(),
+        )
+        .extension_function(
+            pg_scalar_function(
+                "json_build_array",
+                FunctionArity::Variadic,
+                true,
+                |context, args| exec_json_build_array(context.connection, args).map(Json),
+            )
+            .receiving_argument_types(),
+        )
+        .extension_function(pg_scalar_function(
+            "json_build_array_noargs",
+            FunctionArity::Exact(0),
+            true,
+            |_, _| Ok(Json("[]".to_string())),
+        ))
+        .extension_function(
+            pg_scalar_function(
+                "json_build_object",
+                FunctionArity::Variadic,
+                true,
+                |context, args| exec_json_build_object(context.connection, args).map(Json),
+            )
+            .receiving_argument_types(),
+        )
+        .extension_function(pg_scalar_function(
+            "json_build_object_noargs",
+            FunctionArity::Exact(0),
+            true,
+            |_, _| Ok(Json("{}".to_string())),
+        ))
+        .extension_function(
+            pg_scalar_function(
+                "jsonb_build_array",
+                FunctionArity::Variadic,
+                true,
+                |context, args| {
+                    let json = exec_json_build_array(context.connection, args)?;
+                    Ok(Jsonb(jsonb_text(&json)?))
+                },
+            )
+            .receiving_argument_types(),
+        )
+        .extension_function(pg_scalar_function(
+            "jsonb_build_array_noargs",
+            FunctionArity::Exact(0),
+            true,
+            |_, _| Ok(Jsonb("[]".to_string())),
+        ))
+        .extension_function(
+            pg_scalar_function(
+                "jsonb_build_object",
+                FunctionArity::Variadic,
+                true,
+                |context, args| {
+                    let json = exec_json_build_object(context.connection, args)?;
+                    Ok(Jsonb(jsonb_text(&json)?))
+                },
+            )
+            .receiving_argument_types(),
+        )
+        .extension_function(pg_scalar_function(
+            "jsonb_build_object_noargs",
+            FunctionArity::Exact(0),
+            true,
+            |_, _| Ok(Jsonb("{}".to_string())),
+        ))
+        .extension_function(
+            pg_scalar_function(
+                turso_pg_parser::functions::JSON_AGG_FUNCTION,
+                FunctionArity::Exact(1),
+                true,
+                |context, args| Ok(exec_json_agg(context.connection, args)?.map(Json)),
+            )
+            .receiving_argument_types(),
+        )
+        .extension_function(
+            pg_scalar_function(
+                turso_pg_parser::functions::JSONB_AGG_FUNCTION,
+                FunctionArity::Exact(1),
+                true,
+                |context, args| {
+                    let Some(json) = exec_json_agg(context.connection, args)? else {
+                        return Ok(None);
+                    };
+                    Ok(Some(Jsonb(jsonb_text(&json)?)))
+                },
+            )
+            .receiving_argument_types(),
         )
         // `->`, `#>` and jsonb_extract_path() give a value of the type of the
         // document, json or jsonb, so that to_json() and the casts of jsonb
@@ -1983,6 +2072,128 @@ fn exec_to_jsonb(connection: &Connection, args: &[Register]) -> Result<Option<Js
         return Ok(None);
     };
     Ok(Some(Jsonb(jsonb_text(&json)?)))
+}
+
+/// `json_build_array(VARIADIC "any")`: a JSON array of the arguments, each
+/// written as to_json writes it, with `, ` between them as PostgreSQL writes
+/// them. The arguments are followed by their type names.
+fn exec_json_build_array(connection: &Connection, args: &[Register]) -> Result<String> {
+    let (values, types) = args.split_at(args.len() / 2);
+    let mut json = String::from("[");
+    for (i, (value, type_name)) in values.iter().zip(types).enumerate() {
+        if i > 0 {
+            json.push_str(", ");
+        }
+        write_json_argument(connection, value.get_value(), type_name, &mut json)?;
+    }
+    json.push(']');
+    Ok(json)
+}
+
+/// `json_build_object(VARIADIC "any")`: a JSON object of the arguments, which
+/// alternate keys and values, written `{"key" : value, ...}` as PostgreSQL
+/// writes it. The arguments are followed by their type names.
+fn exec_json_build_object(connection: &Connection, args: &[Register]) -> Result<String> {
+    let (values, types) = args.split_at(args.len() / 2);
+    if values.len() % 2 != 0 {
+        return Err(sqlstate_error_with_hint(
+            SQLSTATE_INVALID_PARAMETER_VALUE,
+            "argument list must have even number of elements",
+            "The arguments of json_build_object() must consist of alternating keys and values.",
+        ));
+    }
+    let mut json = String::from("{");
+    for (i, (pair, pair_types)) in values.chunks(2).zip(types.chunks(2)).enumerate() {
+        if i > 0 {
+            json.push_str(", ");
+        }
+        let key = json_object_key(connection, pair[0].get_value(), &pair_types[0])?;
+        push_json_string(&key, &mut json);
+        json.push_str(" : ");
+        write_json_argument(connection, pair[1].get_value(), &pair_types[1], &mut json)?;
+    }
+    json.push('}');
+    Ok(json)
+}
+
+/// The text of the key `key` of json_build_object: the text of a string, and
+/// the JSON of a number or a boolean, as PostgreSQL writes a key with the
+/// output function of its type.
+fn json_object_key(connection: &Connection, key: &Value, type_name: &Register) -> Result<String> {
+    if matches!(key, Value::Null) {
+        return Err(sqlstate_error(
+            SQLSTATE_NULL_VALUE_NOT_ALLOWED,
+            "null value not allowed for object key",
+            None,
+        ));
+    }
+    let not_scalar = || {
+        sqlstate_error(
+            SQLSTATE_INVALID_PARAMETER_VALUE,
+            "key value must be scalar, not array, composite, or json",
+            None,
+        )
+    };
+    let type_name = type_name.get_value().to_string();
+    if matches!(type_name.as_str(), "json" | "jsonb") {
+        return Err(not_scalar());
+    }
+    let mut json = String::new();
+    write_json_of_type(connection, key, &type_name, &mut json)?;
+    match serde_json::from_str::<serde_json::Value>(&json) {
+        Ok(serde_json::Value::String(text)) => Ok(text),
+        Ok(serde_json::Value::Array(_) | serde_json::Value::Object(_)) => Err(not_scalar()),
+        _ => Ok(json),
+    }
+}
+
+/// Writes one argument of json_build_array or json_build_object, of the type
+/// named by `type_name`, as JSON: `null` for NULL.
+fn write_json_argument(
+    connection: &Connection,
+    value: &Value,
+    type_name: &Register,
+    json: &mut String,
+) -> Result<()> {
+    match value {
+        Value::Null => json.push_str("null"),
+        value => write_json_of_type(connection, value, &type_name.get_value().to_string(), json)?,
+    }
+    Ok(())
+}
+
+/// `json_agg(x)`, which the translator writes as this function of
+/// `array_agg(x)`: the values as a JSON array, written as json_agg_transfn
+/// writes them, with `, ` between them and a new line before each array or
+/// record after the first. NULL when there are no values.
+fn exec_json_agg(connection: &Connection, args: &[Register]) -> Result<Option<String>> {
+    let [values, type_name] = args else {
+        unreachable!("json_agg takes one argument and its type name");
+    };
+    let values = values.get_value();
+    if matches!(values, Value::Null) {
+        return Ok(None);
+    }
+    let type_name = type_name.get_value().to_string();
+    let element_type = type_name.strip_suffix("[]").unwrap_or(&type_name);
+    let structured = element_type.ends_with("[]") || record_fields(element_type).is_some();
+    let values = turso_core::array_values_from_any(values)
+        .ok_or_else(|| LimboError::InternalError("json_agg did not get an array".into()))?;
+    let mut json = String::from("[");
+    for (i, value) in values.iter().enumerate() {
+        if i > 0 {
+            json.push_str(", ");
+            if structured && !matches!(value, Value::Null) {
+                json.push_str("\n ");
+            }
+        }
+        match value {
+            Value::Null => json.push_str("null"),
+            value => write_json_of_type(connection, value, element_type, &mut json)?,
+        }
+    }
+    json.push(']');
+    Ok(Some(json))
 }
 
 /// Writes `value`, whose type is `type_name`, as JSON. An array type such as

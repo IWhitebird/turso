@@ -4,7 +4,7 @@ use crate::catalog::{pg_type_name, pg_type_oid};
 use crate::error::{not_supported, sqlstate_error, sqlstate_error_with_hint};
 use crate::functions::undefined_function;
 use crate::operators::{engine_type_oid, operand_type_name};
-use crate::procs::{is_resolved, proc_with_oid, UNIMPLEMENTED_SOURCES};
+use crate::procs::{is_resolved, proc_with_oid, procs_named, Proc, UNIMPLEMENTED_SOURCES};
 use crate::resolve::{resolve_function, ArgCoercion, ArgType, PgCatalog, Resolution, ResolveError};
 use turso_core::ast;
 use turso_core::dialect::{ChosenFunction, FunctionChoice, OperandType};
@@ -21,6 +21,20 @@ use turso_pg_parser::sqlstate::SQLSTATE_INDETERMINATE_DATATYPE;
 pub(crate) fn choose(name: &str, arguments: &[OperandType]) -> Result<Option<FunctionChoice>> {
     if !is_resolved(name) {
         return Ok(None);
+    }
+    if let Some(source) = any_variadic_source(name, arguments.len()) {
+        // PostgreSQL casts no argument of `VARIADIC "any"`, so a value of any
+        // type fits, also an enum or a record.
+        for (index, argument) in arguments.iter().enumerate() {
+            if matches!(argument, OperandType::Unnamed) {
+                argument_type(name, index, argument)?;
+            }
+        }
+        return Ok(Some(FunctionChoice::Chosen(ChosenFunction {
+            function: Some(source.to_string()),
+            cast_args: Vec::new(),
+            cast_result: None,
+        })));
     }
     let no_function = || {
         let names: Vec<String> = arguments.iter().map(operand_type_name).collect();
@@ -71,6 +85,30 @@ pub(crate) fn choose(name: &str, arguments: &[OperandType]) -> Result<Option<Fun
         cast_args,
         cast_result: None,
     })))
+}
+
+/// The `prosrc` of the row of `name` that a call with `arg_count` arguments
+/// runs, when each row of `name` takes only `VARIADIC "any"` or no argument,
+/// as json_build_array does. None for any other function.
+fn any_variadic_source(name: &str, arg_count: usize) -> Option<&'static str> {
+    let any = crate::resolve::catalog::ANYOID;
+    let rows = procs_named(name);
+    let takes_any = |row: &Proc| row.variadic_type == any && row.arg_types == [any];
+    if !rows
+        .iter()
+        .all(|row| takes_any(row) || row.arg_types.is_empty())
+    {
+        return None;
+    }
+    rows.iter()
+        .find(|row| {
+            if arg_count == 0 {
+                row.arg_types.is_empty()
+            } else {
+                takes_any(row)
+            }
+        })
+        .map(|row| row.source)
 }
 
 /// The type the resolver is given for an argument, or `None` for a type that

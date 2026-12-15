@@ -1,0 +1,166 @@
+# json_build_array, json_build_object, their jsonb forms, json_agg and
+# jsonb_agg: the values of each argument written as to_json writes them, and
+# the queries that Drizzle writes for the relations of a row.
+
+@database :memory:
+
+setup projects_and_tasks {
+    CREATE TYPE priority AS ENUM ('LOW', 'HIGH');
+    CREATE TABLE projects (id int PRIMARY KEY, name text);
+    CREATE TABLE tasks (id int PRIMARY KEY, project_id int, priority priority, resolved boolean, day date);
+    INSERT INTO projects VALUES (1, 'web'), (2, 'api');
+    INSERT INTO tasks VALUES (1, 1, 'HIGH', true, '2024-01-01'), (2, 1, 'LOW', false, '2024-01-02'), (3, 9, 'LOW', false, NULL);
+}
+
+test json-build-array-writes-each-argument-by-its-type {
+    SELECT json_build_array(1, 'a', true, NULL, 1.50);
+}
+expect {
+    [1, "a", true, null, 1.50]
+}
+
+test json-build-array-and-object-without-arguments {
+    SELECT json_build_array(), json_build_object(), jsonb_build_array(), jsonb_build_object();
+}
+expect {
+    []|{}|[]|{}
+}
+
+test json-build-object-writes-keys-and-values {
+    SELECT json_build_object('a', 1, 'b', 'x', 'c', NULL);
+}
+expect {
+    {"a" : 1, "b" : "x", "c" : null}
+}
+
+test json-build-object-writes-a-key-as-the-text-of-its-type {
+    SELECT json_build_object(1, 'x', true, 'y', 1.5, 'z');
+}
+expect {
+    {"1" : "x", "true" : "y", "1.5" : "z"}
+}
+
+test json-build-object-nests-json-and-jsonb {
+    SELECT json_build_object('a', json_build_array(1, 2), 'b', '{"c":1}'::jsonb);
+}
+expect {
+    {"a" : [1, 2], "b" : {"c": 1}}
+}
+
+test jsonb-build-functions-give-jsonb {
+    SELECT jsonb_build_array(1, 'a', NULL), jsonb_build_object('b', 1, 'a', 2);
+}
+expect {
+    [1, "a", null]|{"a": 2, "b": 1}
+}
+
+test json-build-object-refuses-a-null-key {
+    SELECT json_build_object(NULL, 1);
+}
+@sqlstate 22004
+expect error {
+    null value not allowed for object key
+}
+
+test json-build-object-refuses-an-odd-number-of-arguments {
+    SELECT json_build_object('a');
+}
+@sqlstate 22023
+expect error {
+    argument list must have even number of elements
+}
+
+test json-build-object-refuses-an-array-key {
+    SELECT json_build_object('{1,2}'::int[], 1);
+}
+@sqlstate 22023
+expect error {
+    key value must be scalar, not array, composite, or json
+}
+
+test json-build-object-refuses-a-json-key {
+    SELECT json_build_object('"a"'::json, 1);
+}
+@sqlstate 22023
+expect error {
+    key value must be scalar, not array, composite, or json
+}
+
+@setup projects_and_tasks
+test json-build-array-of-columns-of-each-type {
+    SELECT json_build_array(id, priority, resolved, day) FROM tasks ORDER BY id;
+}
+expect {
+    [1, "HIGH", true, "2024-01-01"]
+    [2, "LOW", false, "2024-01-02"]
+    [3, "LOW", false, null]
+}
+
+test json-agg-writes-a-null-value {
+    SELECT json_agg(x ORDER BY id) FROM (VALUES (1, NULL::int), (2, 5)) v(id, x);
+}
+expect {
+    [null, 5]
+}
+
+test json-agg-of-no-rows-is-null {
+    SELECT json_agg(x) IS NULL FROM (VALUES (1)) v(x) WHERE x > 1;
+}
+expect {
+    t
+}
+
+test json-agg-with-distinct-and-filter {
+    SELECT json_agg(DISTINCT x ORDER BY x) FILTER (WHERE x > 1) FROM (VALUES (1), (2), (2), (3)) v(x);
+}
+expect {
+    [2, 3]
+}
+
+test json-agg-puts-a-new-line-before-each-array-after-the-first {
+    SELECT json_agg(ARRAY[x] ORDER BY x) FROM (VALUES (1), (2)) v(x);
+}
+expect raw {
+[[1], 
+ [2]]
+}
+
+test jsonb-agg-gives-jsonb {
+    SELECT jsonb_agg(x ORDER BY x DESC) FROM (VALUES (1), (2)) v(x);
+}
+expect {
+    [2, 1]
+}
+
+# Drizzle reads the rows of a one-to-many relation as an array of arrays.
+@setup projects_and_tasks
+test drizzle-many-relation {
+    SELECT "p"."id", "p_tasks"."data" AS "tasks"
+    FROM "projects" "p"
+    LEFT JOIN LATERAL (
+        SELECT coalesce(json_agg(json_build_array("p_tasks"."id", "p_tasks"."priority", "p_tasks"."resolved") ORDER BY "p_tasks"."id"), '[]'::json) AS "data"
+        FROM (SELECT * FROM "tasks" "p_tasks" WHERE "p_tasks"."project_id" = "p"."id") "p_tasks"
+    ) "p_tasks" ON true
+    ORDER BY "p"."id";
+}
+expect {
+    1|[[1, "HIGH", true], [2, "LOW", false]]
+    2|[]
+}
+
+# Drizzle reads the row of a one-to-one relation as an array, or NULL.
+@setup projects_and_tasks
+test drizzle-one-relation {
+    SELECT "t"."id", "t_project"."data" AS "project"
+    FROM "tasks" "t"
+    LEFT JOIN LATERAL (
+        SELECT json_build_array("t_project"."id", "t_project"."name") AS "data"
+        FROM (SELECT * FROM "projects" "t_project" WHERE "t_project"."id" = "t"."project_id" LIMIT 1) "t_project"
+    ) "t_project" ON true
+    ORDER BY "t"."id";
+}
+expect {
+    1|[1, "web"]
+    2|[1, "web"]
+    3|
+}
