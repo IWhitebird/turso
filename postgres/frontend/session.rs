@@ -207,6 +207,9 @@ impl PgConnection {
     ) -> crate::Result<Self> {
         let conn = db.connect_with_hooks(opts, Arc::new(PgSessionState::default()))?;
         conn.set_busy_timeout(WRITE_LOCK_WAIT);
+        // PostgreSQL always enforces foreign keys and runs their ON DELETE and
+        // ON UPDATE actions.
+        conn.set_foreign_keys_enabled(true);
         refuse_tables_in_no_schema(&conn)?;
         set_search_path(&conn, None, SettingScope::Session)?;
         Ok(Self {
