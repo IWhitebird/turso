@@ -2910,6 +2910,11 @@ impl PostgreSQLTranslator {
         &self,
         select: &pg_query::protobuf::SelectStmt,
     ) -> Result<ast::Select, ParseError> {
+        if set_operation_locks_rows(select) {
+            return Err(ParseError::not_supported(
+                "SELECT ... FOR UPDATE with GROUP BY, HAVING, DISTINCT or a set operation",
+            ));
+        }
         let mut right_operands = Vec::new();
         let mut leftmost = select;
         loop {
@@ -12738,6 +12743,21 @@ fn check_locking_clause(select: &pg_query::protobuf::SelectStmt) -> Result<(), P
     Ok(())
 }
 
+/// Whether an operand of the set operation `select`, at any depth of the set
+/// operation, has FOR UPDATE or FOR SHARE, which PostgreSQL refuses.
+fn set_operation_locks_rows(select: &pg_query::protobuf::SelectStmt) -> bool {
+    if !select.locking_clause.is_empty() {
+        return true;
+    }
+    if !is_set_operation(select) {
+        return false;
+    }
+    [&select.larg, &select.rarg]
+        .into_iter()
+        .flatten()
+        .any(|operand| set_operation_locks_rows(operand))
+}
+
 fn has_own_select_clauses(stmt: &pg_query::protobuf::SelectStmt) -> bool {
     !stmt.sort_clause.is_empty()
         || stmt.limit_count.is_some()
@@ -16612,7 +16632,7 @@ mod tests {
         assert_translates("ALTER TABLE t ADD COLUMN IF NOT EXISTS a int");
         assert_translates("ALTER TABLE t DROP COLUMN IF EXISTS a");
         assert_not_supported(
-            "ALTER TABLE t ALTER COLUMN IF EXISTS a SET NOT NULL",
+            "ALTER TABLE t DROP CONSTRAINT IF EXISTS c",
             "IF [NOT] EXISTS",
         );
         assert_not_supported("ALTER TABLE t DROP COLUMN a CASCADE", "CASCADE");
