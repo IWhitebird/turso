@@ -1,0 +1,64 @@
+# ALTER TABLE ... RENAME CONSTRAINT of a foreign key or a CHECK constraint.
+
+@database :memory:
+
+setup users_and_entries {
+    CREATE TABLE users (id int PRIMARY KEY);
+    CREATE TABLE entries (id int PRIMARY KEY, user_id int, n int);
+    ALTER TABLE entries ADD CONSTRAINT entries_user_id_users_id_fk FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE;
+    ALTER TABLE entries ADD CONSTRAINT entries_n_positive CHECK (n > 0);
+}
+
+@setup users_and_entries
+test rename-foreign-key-and-check {
+    ALTER TABLE entries RENAME CONSTRAINT entries_user_id_users_id_fk TO entries_user_fk;
+    ALTER TABLE IF EXISTS entries RENAME CONSTRAINT entries_n_positive TO entries_n_check;
+    SELECT conname, contype FROM pg_constraint WHERE conrelid = 'entries'::regclass AND contype IN ('f', 'c') ORDER BY conname;
+}
+expect {
+    entries_n_check|c
+    entries_user_fk|f
+}
+
+@setup users_and_entries
+test renamed-check-still-refuses-a-row {
+    ALTER TABLE entries RENAME CONSTRAINT entries_n_positive TO entries_n_check;
+    INSERT INTO entries VALUES (1, NULL, 0);
+}
+@sqlstate 23514
+expect error {
+}
+
+@setup users_and_entries
+test rename-of-a-missing-constraint-fails {
+    ALTER TABLE entries RENAME CONSTRAINT no_such_constraint TO other_name;
+}
+@sqlstate 42704
+expect error {
+}
+
+test rename-constraint-if-exists-of-a-missing-table-does-nothing {
+    ALTER TABLE IF EXISTS no_such_table RENAME CONSTRAINT a TO b;
+    SELECT count(*) FROM pg_class WHERE relname = 'no_such_table';
+}
+expect {
+    0
+}
+
+@skip-if postgres "PostgreSQL renames a UNIQUE constraint and its index"
+test rename-of-a-unique-constraint-is-not-supported {
+    CREATE TABLE keyed (id int PRIMARY KEY, code text, CONSTRAINT keyed_code_key UNIQUE (code));
+    ALTER TABLE keyed RENAME CONSTRAINT keyed_code_key TO keyed_code_unique;
+}
+@sqlstate 0A000
+expect error {
+}
+
+test rename-column-check {
+    CREATE TABLE rn_constrained (id INT CONSTRAINT rn_positive CHECK (id > 0));
+    ALTER TABLE rn_constrained RENAME CONSTRAINT rn_positive TO rn_still_positive;
+    SELECT conname FROM pg_constraint WHERE conrelid = 'rn_constrained'::regclass AND contype = 'c';
+}
+expect {
+    rn_still_positive
+}

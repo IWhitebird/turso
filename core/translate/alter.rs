@@ -635,6 +635,19 @@ pub fn translate_alter_table(
                 schema_version,
             )?;
         }
+        ast::AlterTableBody::RenameConstraint { old, new } => {
+            translate_rename_constraint(
+                program,
+                resolver,
+                connection,
+                namespace,
+                btree,
+                old.as_str(),
+                new.as_str(),
+                input,
+                schema_version,
+            )?;
+        }
         ast::AlterTableBody::DropColumn(column_name) => {
             let column_name = column_name.as_str();
             row_security::reject_change_of_policy_column(
@@ -2157,6 +2170,103 @@ fn translate_add_constraint(
     Ok(())
 }
 
+/// ALTER TABLE ... RENAME CONSTRAINT of a FOREIGN KEY or CHECK constraint
+/// that the table stores with a name. The table is stored again with the new
+/// name, as ADD CONSTRAINT stores it. A PRIMARY KEY or UNIQUE constraint has
+/// an index named after it, so its rename is refused.
+#[allow(clippy::too_many_arguments)]
+fn translate_rename_constraint(
+    program: &mut ProgramBuilder,
+    resolver: &Resolver,
+    connection: &Arc<crate::Connection>,
+    namespace: NamespaceRef,
+    mut btree: BTreeTable,
+    old: &str,
+    new: &str,
+    input: &str,
+    schema_version: u32,
+) -> Result<()> {
+    let database_id = namespace.database_id;
+    let rules = resolver.schema().ident_rules();
+    let names = |name: &Option<String>| {
+        name.as_deref()
+            .is_some_and(|name| crate::schema::ident::same(rules, name, old))
+    };
+    if names(&btree.primary_key_constraint_name)
+        || btree
+            .unique_sets
+            .iter()
+            .any(|set| names(&set.constraint_name))
+    {
+        crate::bail_parse_error!(
+            "ALTER TABLE ... RENAME CONSTRAINT of a PRIMARY KEY or UNIQUE constraint is not supported"
+        );
+    }
+    let mut renamed = false;
+    for foreign_key in &mut btree.foreign_keys {
+        if names(&foreign_key.constraint_name) {
+            let mut changed = (**foreign_key).clone();
+            changed.constraint_name = Some(new.to_string());
+            *foreign_key = Arc::new(changed);
+            renamed = true;
+        }
+    }
+    for check in &mut btree.check_constraints {
+        if names(&check.name) {
+            check.name = Some(new.to_string());
+            renamed = true;
+        }
+    }
+    if !renamed {
+        crate::bail_parse_error!(
+            "constraint \"{old}\" of relation \"{}\" does not exist",
+            btree.name.as_str()
+        );
+    }
+
+    let stored_table_name = resolver.mangle_name(namespace, btree.name.as_str());
+    let mut loaded = resolver
+        .catalog
+        .dialect
+        .parse_table_sql(&btree.to_sql_as(&stored_table_name), btree.root_page)?;
+    resolver.with_schema(database_id, |schema| {
+        loaded.resolve_types_and_domains(schema)
+    })?;
+    let cmd_context = CmdContext::new(connection, resolver, database_id);
+    resolver.catalog.dialect.catalog().emit(
+        program,
+        &cmd_context,
+        &CatalogCmd::AddConstraint(AddConstraint {
+            namespace: namespace.id,
+            name: &btree.name.key(),
+            table: &btree,
+            constraint_name: Some(new),
+            automatic_index: None,
+            unique_set: None,
+            statement: input,
+        }),
+    )?;
+    cmd_context.close_sqlite_schema_cursor(program);
+    program.emit_insn(Insn::SetCookie {
+        db: database_id,
+        cookie: Cookie::SchemaVersion,
+        value: schema_version as i32 + 1,
+        p5: 0,
+    });
+    program.emit_insn(Insn::AddConstraint {
+        data: Box::new(AddConstraintData {
+            db: database_id,
+            namespace: namespace.id,
+            table: btree.name.as_str().to_owned(),
+            unique_sets: loaded.unique_sets,
+            foreign_keys: loaded.foreign_keys,
+            check_constraints: loaded.check_constraints,
+            automatic_index: None,
+        }),
+    });
+    Ok(())
+}
+
 /// The error of ALTER TABLE ADD CONSTRAINT UNIQUE on the columns of another
 /// UNIQUE or PRIMARY KEY constraint of the table. The PostgreSQL frontend
 /// reports it as 0A000.
@@ -2597,7 +2707,7 @@ fn reject_alter_of_view(
         }
         // SQLite has no ADD CONSTRAINT. The message is the one that ENABLE
         // ROW LEVEL SECURITY gives for a view.
-        ast::AlterTableBody::AddConstraint(_) => {
+        ast::AlterTableBody::AddConstraint(_) | ast::AlterTableBody::RenameConstraint { .. } => {
             crate::bail_parse_error!("\"{view_name}\" is not a table")
         }
         // These are translated before this check runs.

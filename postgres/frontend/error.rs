@@ -526,6 +526,7 @@ fn parse_error_sqlstate(msg: &str) -> &'static str {
         || msg.starts_with("cannot index an expression of enum type ")
         || msg.contains(" cannot be a key: the elements of an array of an enum type")
         || msg == turso_core::REPEATED_UNIQUE_COLUMNS_NOT_SUPPORTED
+        || msg.starts_with("ALTER TABLE ... RENAME CONSTRAINT of a ")
         || is_refused_trigger_assignment(msg)
     {
         SQLSTATE_FEATURE_NOT_SUPPORTED
@@ -548,6 +549,11 @@ fn parse_error_sqlstate(msg: &str) -> &'static str {
         SQLSTATE_DUPLICATE_OBJECT
     } else if msg.starts_with("duplicate column name: ") {
         SQLSTATE_DUPLICATE_COLUMN
+    } else if msg.starts_with("constraint \"")
+        && msg.contains("\" of relation \"")
+        && msg.ends_with("\" does not exist")
+    {
+        SQLSTATE_UNDEFINED_OBJECT
     } else if is_duplicate_object_error(msg) {
         SQLSTATE_DUPLICATE_TABLE
     } else if msg.starts_with("role \"") && msg.ends_with("\" already exists") {
@@ -880,6 +886,10 @@ mod tests {
             ("no such function: f", SQLSTATE_UNDEFINED_FUNCTION),
             ("table t already exists", SQLSTATE_DUPLICATE_TABLE),
             ("duplicate column name: a", SQLSTATE_DUPLICATE_COLUMN),
+            (
+                "constraint \"c\" of relation \"t\" does not exist",
+                SQLSTATE_UNDEFINED_OBJECT,
+            ),
             ("duplicate column name: \"a\"", SQLSTATE_DUPLICATE_COLUMN),
             ("type t already exists", SQLSTATE_DUPLICATE_OBJECT),
             ("relation \"t\" already exists", SQLSTATE_DUPLICATE_TABLE),

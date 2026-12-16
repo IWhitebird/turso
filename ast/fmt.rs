@@ -1731,6 +1731,13 @@ impl WriteSql for AlterTableBody {
                 s.keyword("TO")?;
                 new.write_sql(s, context)
             }
+            Self::RenameConstraint { old, new } => {
+                s.keyword("RENAME")?;
+                s.keyword("CONSTRAINT")?;
+                old.write_sql(s, context)?;
+                s.keyword("TO")?;
+                new.write_sql(s, context)
+            }
             Self::DropColumn(name) => {
                 s.keyword("DROP")?;
                 s.keyword("COLUMN")?;

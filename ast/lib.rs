@@ -1807,6 +1807,14 @@ pub enum AlterTableBody {
         /// new name
         new: Name,
     },
+    /// `RENAME CONSTRAINT`: not SQLite syntax; a frontend with named
+    /// constraints translates its own RENAME CONSTRAINT into this.
+    RenameConstraint {
+        /// old name
+        old: Name,
+        /// new name
+        new: Name,
+    },
     /// `DROP COLUMN`
     DropColumn(Name), // TODO distinction between DROP and DROP COLUMN
     /// `ADD [CONSTRAINT name] constraint`: a new table constraint. A frontend

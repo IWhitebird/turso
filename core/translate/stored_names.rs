@@ -48,6 +48,7 @@ pub(crate) fn bind_names_in_stored_expressions(
             }) => bind_names(expr, resolver),
             ast::AlterTableBody::RenameTo(_)
             | ast::AlterTableBody::RenameColumn { .. }
+            | ast::AlterTableBody::RenameConstraint { .. }
             | ast::AlterTableBody::DropColumn(_)
             | ast::AlterTableBody::AddConstraint(_)
             | ast::AlterTableBody::OwnerTo { .. }

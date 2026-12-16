@@ -1913,10 +1913,13 @@ impl PostgreSQLTranslator {
 
         let rename_type = ObjectType::try_from(rename.rename_type)
             .map_err(|_| ParseError::internal_error("RENAME: invalid type"))?;
+        let renames_table_constraint = rename_type == ObjectType::ObjectTabconstraint
+            && rename.relation_type == ObjectType::ObjectTable as i32;
         if !matches!(
             rename_type,
             ObjectType::ObjectTable | ObjectType::ObjectColumn
-        ) {
+        ) && !renames_table_constraint
+        {
             return Err(ParseError::not_supported(renamed_object_name(rename_type)));
         }
 
@@ -1955,7 +1958,15 @@ impl PostgreSQLTranslator {
                     body: ast::AlterTableBody::RenameColumn { old, new },
                 }))
             }
-            _ => unreachable!("only tables and columns reach here"),
+            ObjectType::ObjectTabconstraint => {
+                let old = exact_name(&rename.subname);
+                let new = exact_name(&rename.newname);
+                Ok(ast::Stmt::AlterTable(ast::AlterTable {
+                    name,
+                    body: ast::AlterTableBody::RenameConstraint { old, new },
+                }))
+            }
+            _ => unreachable!("only tables, columns and table constraints reach here"),
         }
     }
 
@@ -10487,7 +10498,9 @@ pub fn alter_table_check(parse_result: &ParseResult) -> Option<AlterTableCheck> 
         Node::RenameStmt(rename) if rename.missing_ok => {
             let renames_in_a_table = match ObjectType::try_from(rename.rename_type).ok()? {
                 ObjectType::ObjectTable => true,
-                ObjectType::ObjectColumn => rename.relation_type == ObjectType::ObjectTable as i32,
+                ObjectType::ObjectColumn | ObjectType::ObjectTabconstraint => {
+                    rename.relation_type == ObjectType::ObjectTable as i32
+                }
                 _ => false,
             };
             if !renames_in_a_table {

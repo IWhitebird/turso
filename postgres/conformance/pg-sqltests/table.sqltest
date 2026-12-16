@@ -1090,16 +1090,6 @@ expect error {
     ALTER TYPE ... RENAME is not supported
 }
 
-@skip-if postgres "PostgreSQL supports ALTER TABLE ... RENAME CONSTRAINT"
-test alter-table-rename-constraint-is-not-supported {
-    CREATE TABLE rn_constrained (id INT CONSTRAINT rn_positive CHECK (id > 0));
-    ALTER TABLE rn_constrained RENAME CONSTRAINT rn_positive TO rn_still_positive;
-}
-@sqlstate 0A000
-expect error {
-    ALTER TABLE ... RENAME CONSTRAINT is not supported
-}
-
 test update-set-default-uses-column-default {
     DROP TABLE IF EXISTS defaults_t;
     CREATE TABLE defaults_t (a int DEFAULT 7, b text);
