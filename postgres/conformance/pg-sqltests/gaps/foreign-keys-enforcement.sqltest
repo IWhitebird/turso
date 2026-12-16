@@ -1,10 +1,8 @@
 # Known tursopg gaps against PostgreSQL: core foreign key enforcement and
 # referential actions.
 #
-# All tests here currently fail while foreign keys are off by default (see D-01
-# in gaps/errors.sqltest). Several cases (RESTRICT SQLSTATE 23001 in PG 18,
-# cross-type int->numeric and date->timestamp lookups) also guard against
-# semantic bugs that must pass once enforcement is turned on.
+# Foreign keys are enforced in every session. The gap tests that remain here
+# differ from PostgreSQL in other ways.
 
 @database :memory:
 

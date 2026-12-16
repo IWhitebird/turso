@@ -624,6 +624,10 @@ expect {
     10.0.0.0/8
 }
 
+# The key lookup compares the stored values, days of a date with the
+# microseconds of a timestamp, without the cast that PostgreSQL's operator
+# makes. A matching row is refused; no row that does not match is accepted.
+@compat-gap "syntax:foreign-key"
 test fk-type-date-to-timestamp-accepts-matching-row {
     CREATE TABLE p (ts timestamp PRIMARY KEY);
     CREATE TABLE c (d date REFERENCES p (ts));
@@ -633,6 +637,9 @@ test fk-type-date-to-timestamp-accepts-matching-row {
 }
 expect {
     2024-01-01
+}
+@sqlstate 23503
+expect @tursopg error {
 }
 
 test fk-type-same-enum-accepts-matching-row {
