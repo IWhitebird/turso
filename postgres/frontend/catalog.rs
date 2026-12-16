@@ -6184,6 +6184,26 @@ pub(crate) fn pg_get_indexdef(
     })
 }
 
+/// The CREATE INDEX statement of the index with the oid `target_oid`, with the
+/// table's schema, as the index named `name`: ALTER INDEX ... RENAME creates
+/// the index again under its new name. None for an index that is not found,
+/// and Some(Err(())) for the index of a PRIMARY KEY or UNIQUE constraint,
+/// which the frontend cannot drop alone.
+pub(crate) fn index_definition_named(
+    conn: &Connection,
+    target_oid: i64,
+    name: &str,
+) -> Option<Result<String, ()>> {
+    let schema = conn.current_schema();
+    let mut index = catalog_index_by_oid(&schema, target_oid)?;
+    if index.for_constraint || index.primary {
+        return Some(Err(()));
+    }
+    index.name = name.to_string();
+    let table_schema = schema_name_of(&schema, index.namespace).to_string();
+    Some(Ok(index_definition(conn, &index, Some(&table_schema))))
+}
+
 fn index_definition(conn: &Connection, index: &CatalogIndex, table_schema: Option<&str>) -> String {
     IndexDefinition {
         name: &index.name,

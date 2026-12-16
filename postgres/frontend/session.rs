@@ -23,7 +23,7 @@ use turso_core::ast::{self};
 use turso_core::dialect::Dialect;
 use turso_core::function::Func;
 use turso_core::schema::type_key::TypeKey;
-use turso_core::schema::{Schema, Table};
+use turso_core::schema::{RelationKind, Schema, Table};
 use turso_core::security::permission::{Action, Object, PermissionDenied};
 use turso_core::{
     Connection, IOResult, LimboError, Qualifier, Result, Statement, StepResult, Value,
@@ -46,8 +46,8 @@ use turso_pg_parser::translator::{
     is_tx_exit_stmt, set_transaction_access_mode, unnamed_index_name,
     unqualified_create_table_name_location, unsupported_alter_enum, FrontendStmt, NameUse,
     PgCopyFromStmt, PgCreateSchemaStmt, PgDropRelationsStmt, PgDropSchemaStmt, PgGrantStmt,
-    PgGrantTables, PgGrantee, PgSetStmt, PgSetTo, PgSetValue, PgShowStmt, PostgreSQLTranslator,
-    SerialSequence, TranslateResult,
+    PgGrantTables, PgGrantee, PgRenameIndexStmt, PgSetStmt, PgSetTo, PgSetValue, PgShowStmt,
+    PostgreSQLTranslator, SerialSequence, TranslateResult,
 };
 use turso_pg_parser::ParseError;
 use turso_pg_parser::RegKind;
@@ -1550,6 +1550,12 @@ impl DeferredOperation {
                         }
                         drop_relations_commands(conn, stmt)?
                     }
+                    FrontendStmt::RenameIndex(stmt) => {
+                        if conn.is_tx_read_only() {
+                            return Err(LimboError::ReadOnly);
+                        }
+                        rename_index_commands(conn, stmt)?
+                    }
                     FrontendStmt::CreateFunction(stmt) => {
                         if conn.is_tx_read_only() {
                             return Err(LimboError::ReadOnly);
@@ -2504,6 +2510,7 @@ fn try_prepare_special(
         | FrontendStmt::CreateSchema(_)
         | FrontendStmt::DropSchema(_)
         | FrontendStmt::DropRelations(_)
+        | FrontendStmt::RenameIndex(_)
         | FrontendStmt::CreateFunction(_)
         | FrontendStmt::DropFunction(_)
         | FrontendStmt::CopyFrom(_)
@@ -2625,6 +2632,8 @@ fn check_frontend_privileges(conn: &Connection, stmt: &FrontendStmt) -> Result<(
         FrontendStmt::CommentOn(_) => return Ok(()),
         // Core checks each DROP statement that the frontend runs for it.
         FrontendStmt::DropRelations(_) => return Ok(()),
+        // Core checks the DROP INDEX and CREATE INDEX that the frontend runs.
+        FrontendStmt::RenameIndex(_) => return Ok(()),
         FrontendStmt::CreateSchema(_) => PermissionDenied::privilege(
             Action::Create,
             Object::Database(catalog::db_name_from_path(conn.db_file_path())),
@@ -3254,6 +3263,68 @@ fn drop_relations_commands(
             } else {
                 CommandContext::DropSeveral
             },
+        })
+        .collect())
+}
+
+/// The statements of `ALTER INDEX name RENAME TO new_name`, which run as one
+/// statement: DROP INDEX of the index and CREATE INDEX of its definition
+/// under the new name. The engine has no rename of an index.
+// FIXME(pg-rename-index): The index is built again, and a comment on it is
+// lost. A rename of the index in the engine's catalog replaces this.
+fn rename_index_commands(
+    conn: &Arc<Connection>,
+    stmt: &PgRenameIndexStmt,
+) -> Result<Vec<DeferredStatement>> {
+    let schema = conn.current_schema();
+    let index = relation_lookup_namespaces(conn, stmt.schema.as_deref())
+        .into_iter()
+        .filter(|namespace| namespace.database_id() == turso_core::MAIN_DB_ID)
+        .find_map(|namespace| {
+            let class = crate::classes::class_catalog(&schema)?
+                .get_by_relname(namespace.target.id, &stmt.name)?;
+            (class.relkind == RelationKind::Index).then(|| (namespace.name.clone(), class.oid))
+        });
+    let Some((schema_name, oid)) = index else {
+        if stmt.if_exists {
+            // PostgreSQL does nothing, with a notice.
+            return Ok(Vec::new());
+        }
+        return Err(sqlstate_error(
+            SQLSTATE_UNDEFINED_TABLE,
+            format!("relation \"{}\" does not exist", stmt.name),
+            None,
+        ));
+    };
+    let definition = match crate::catalog::index_definition_named(conn, oid, &stmt.new_name) {
+        Some(Ok(definition)) => definition,
+        Some(Err(())) => {
+            return Err(sqlstate_error(
+                SQLSTATE_FEATURE_NOT_SUPPORTED,
+                format!(
+                    "ALTER INDEX ... RENAME of \"{}\", the index of a PRIMARY KEY or UNIQUE constraint, is not supported",
+                    stmt.name
+                ),
+                None,
+            ))
+        }
+        None => {
+            return Err(LimboError::InternalError(format!(
+                "the index \"{}\" has no definition",
+                stmt.name
+            )))
+        }
+    };
+    let drop = format!(
+        "DROP INDEX {}.{}",
+        turso_pg_parser::quote_identifier(&schema_name),
+        turso_pg_parser::quote_identifier(&stmt.name)
+    );
+    Ok([drop, definition]
+        .into_iter()
+        .map(|sql| DeferredStatement {
+            command: DeferredCommand::Postgres(sql),
+            context: CommandContext::Default,
         })
         .collect())
 }

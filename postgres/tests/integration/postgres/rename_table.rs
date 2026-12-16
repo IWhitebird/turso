@@ -40,3 +40,39 @@ fn renamed_table_keeps_a_partial_index_that_names_it() {
         &Value::Numeric(Numeric::Integer(2))
     );
 }
+
+/// ALTER INDEX ... RENAME drops the index and creates it again under the new
+/// name, as one statement: when the new name is taken, the index keeps its
+/// old name and its uniqueness.
+#[test]
+fn failed_index_rename_keeps_the_index() {
+    let db = TempDatabase::builder().build();
+    let conn = db.connect_postgres();
+    conn.execute(
+        "CREATE TABLE codes (id int PRIMARY KEY, code text);
+         CREATE UNIQUE INDEX codes_code_unique ON codes (code);
+         INSERT INTO codes VALUES (1, 'a');",
+    )
+    .unwrap();
+    let error = conn
+        .execute("ALTER INDEX codes_code_unique RENAME TO codes")
+        .unwrap_err();
+    assert_eq!(error.sqlstate, "42P07", "{}", error.message);
+
+    let mut rows = conn
+        .query("SELECT count(*) FROM pg_indexes WHERE indexname = 'codes_code_unique'")
+        .unwrap()
+        .unwrap();
+    let StepResult::Row = rows.step().unwrap() else {
+        panic!("count(*) returned no row");
+    };
+    assert_eq!(
+        rows.row().unwrap().get_value(0),
+        &Value::Numeric(Numeric::Integer(1))
+    );
+    drop(rows);
+    let error = conn
+        .execute("INSERT INTO codes VALUES (2, 'a')")
+        .unwrap_err();
+    assert_eq!(error.sqlstate, "23505", "{}", error.message);
+}

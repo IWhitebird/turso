@@ -1,0 +1,70 @@
+# ALTER INDEX ... RENAME TO. tursopg drops the index and creates it again
+# under the new name, as one statement.
+
+@database :memory:
+
+setup entries {
+    CREATE TABLE entries (id int PRIMARY KEY, type text, value text);
+    CREATE UNIQUE INDEX entries_type_value_unique ON entries USING btree (type, value) WHERE entries.type = 'email';
+    CREATE INDEX entries_value_index ON entries (value);
+    INSERT INTO entries VALUES (1, 'email', 'a@example.com');
+}
+
+@setup entries
+test rename-index {
+    ALTER INDEX entries_value_index RENAME TO entries_value_idx;
+    SELECT indexname FROM pg_indexes WHERE tablename = 'entries' AND indexname LIKE '%value_i%' ORDER BY indexname;
+}
+expect {
+    entries_value_idx
+}
+
+@setup entries
+test renamed-partial-unique-index-still-refuses-a-duplicate {
+    ALTER INDEX IF EXISTS entries_type_value_unique RENAME TO emails_unique;
+    INSERT INTO entries VALUES (2, 'email', 'a@example.com');
+}
+@sqlstate 23505
+expect error {
+}
+
+@setup entries
+test renamed-index-keeps-its-definition {
+    ALTER INDEX entries_type_value_unique RENAME TO emails_unique;
+    SELECT indexdef FROM pg_indexes WHERE indexname = 'emails_unique';
+}
+expect {
+    CREATE UNIQUE INDEX emails_unique ON public.entries USING btree (type, value) WHERE (type = 'email'::text)
+}
+
+test alter-index-if-exists-of-a-missing-index-does-nothing {
+    ALTER INDEX IF EXISTS no_such_index RENAME TO other_index;
+    SELECT count(*) FROM pg_class WHERE relname IN ('no_such_index', 'other_index');
+}
+expect {
+    0
+}
+
+test alter-index-of-a-missing-index-fails {
+    ALTER INDEX no_such_index RENAME TO other_index;
+}
+@sqlstate 42P01
+expect error {
+}
+
+@setup entries
+test rename-to-a-name-that-is-taken-fails {
+    ALTER INDEX entries_value_index RENAME TO entries;
+}
+@sqlstate 42P07
+expect error {
+}
+
+@skip-if postgres "PostgreSQL renames the index of a constraint"
+test rename-of-the-index-of-a-constraint-is-not-supported {
+    CREATE TABLE keyed (id int PRIMARY KEY, code text UNIQUE);
+    ALTER INDEX keyed_code_key RENAME TO keyed_code_unique;
+}
+@sqlstate 0A000
+expect error {
+}

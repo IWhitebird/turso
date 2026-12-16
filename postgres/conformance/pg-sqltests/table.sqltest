@@ -1080,17 +1080,6 @@ test table-insert-values-different-row-length-with-default {
 @sqlstate 42601
 expect error {}
 
-@skip-if postgres "PostgreSQL supports ALTER INDEX ... RENAME"
-test alter-index-rename-is-not-supported {
-    CREATE TABLE rn_index_base (id INT);
-    CREATE INDEX rn_index ON rn_index_base (id);
-    ALTER INDEX rn_index RENAME TO rn_index_renamed;
-}
-@sqlstate 0A000
-expect error {
-    ALTER INDEX ... RENAME is not supported
-}
-
 @skip-if postgres "PostgreSQL supports ALTER TYPE ... RENAME"
 test alter-type-rename-is-not-supported {
     CREATE TYPE rn_type AS ENUM ('a');

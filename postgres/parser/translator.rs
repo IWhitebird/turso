@@ -10798,6 +10798,44 @@ pub struct PgDropRelationsStmt {
     pub cascade: bool,
 }
 
+/// `ALTER INDEX [IF EXISTS] name RENAME TO new_name`. The engine has no
+/// rename of an index, so the frontend drops the index and creates it again
+/// under the new name.
+#[derive(Debug, Clone)]
+pub struct PgRenameIndexStmt {
+    /// The schema the statement names, None when it names none.
+    pub schema: Option<String>,
+    pub name: String,
+    pub new_name: String,
+    pub if_exists: bool,
+}
+
+/// The ALTER INDEX ... RENAME TO statement of `parse_result`.
+pub fn try_extract_rename_index(parse_result: &ParseResult) -> Option<PgRenameIndexStmt> {
+    use pg_query::protobuf::node::Node;
+    use pg_query::protobuf::ObjectType;
+
+    let Some(Node::RenameStmt(rename)) = parse_result
+        .protobuf
+        .stmts
+        .first()
+        .and_then(|raw| raw.stmt.as_ref())
+        .and_then(|stmt| stmt.node.as_ref())
+    else {
+        return None;
+    };
+    if rename.rename_type != ObjectType::ObjectIndex as i32 {
+        return None;
+    }
+    let relation = rename.relation.as_ref()?;
+    Some(PgRenameIndexStmt {
+        schema: (!relation.schemaname.is_empty()).then(|| relation.schemaname.clone()),
+        name: relation.relname.clone(),
+        new_name: rename.newname.clone(),
+        if_exists: rename.missing_ok,
+    })
+}
+
 /// The DROP statement of `parse_result` when the frontend runs it as several
 /// statements: a DROP of tables or views with CASCADE or with several names.
 pub fn try_extract_drop_relations(parse_result: &ParseResult) -> Option<PgDropRelationsStmt> {
@@ -11621,6 +11659,7 @@ pub enum FrontendStmt {
     CreateSchema(PgCreateSchemaStmt),
     DropSchema(PgDropSchemaStmt),
     DropRelations(PgDropRelationsStmt),
+    RenameIndex(PgRenameIndexStmt),
     CreateFunction(Box<PgCreateFunctionStmt>),
     DropFunction(PgDropFunctionStmt),
     RefreshMatview(PgRefreshMatviewStmt),
@@ -11673,6 +11712,9 @@ pub fn frontend_stmt(
     }
     if let Some(stmt) = try_extract_drop_relations(parse_result) {
         return Ok(Some(FrontendStmt::DropRelations(stmt)));
+    }
+    if let Some(stmt) = try_extract_rename_index(parse_result) {
+        return Ok(Some(FrontendStmt::RenameIndex(stmt)));
     }
     if let Some(stmt) = try_extract_refresh_matview(parse_result)? {
         return Ok(Some(FrontendStmt::RefreshMatview(stmt)));
@@ -13188,6 +13230,7 @@ mod tests {
                 FrontendStmt::CreateSchema(_) => "create schema",
                 FrontendStmt::DropSchema(_) => "drop schema",
                 FrontendStmt::DropRelations(_) => "drop relations",
+                FrontendStmt::RenameIndex(_) => "rename index",
                 FrontendStmt::CreateFunction(_) => "create function",
                 FrontendStmt::DropFunction(_) => "drop function",
                 FrontendStmt::RefreshMatview(_) => "refresh matview",
