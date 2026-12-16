@@ -28,13 +28,19 @@ test renamed-partial-unique-index-still-refuses-a-duplicate {
 expect error {
 }
 
+# pg_get_indexdef prints the cast of a partial index's WHERE in the form the
+# engine keeps.
 @setup entries
+@compat-gap "function:pg_get_indexdef"
 test renamed-index-keeps-its-definition {
     ALTER INDEX entries_type_value_unique RENAME TO emails_unique;
     SELECT indexdef FROM pg_indexes WHERE indexname = 'emails_unique';
 }
 expect {
     CREATE UNIQUE INDEX emails_unique ON public.entries USING btree (type, value) WHERE (type = 'email'::text)
+}
+expect @tursopg {
+    CREATE UNIQUE INDEX emails_unique ON public.entries USING btree (type, value) WHERE type = CAST ('email' AS text)
 }
 
 test alter-index-if-exists-of-a-missing-index-does-nothing {
