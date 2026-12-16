@@ -1913,13 +1913,13 @@ impl PostgreSQLTranslator {
 
         let rename_type = ObjectType::try_from(rename.rename_type)
             .map_err(|_| ParseError::internal_error("RENAME: invalid type"))?;
-        let renames_table_constraint = rename_type == ObjectType::ObjectTabconstraint
-            && rename.relation_type == ObjectType::ObjectTable as i32;
+        // PostgreSQL's grammar leaves relation_type unset for RENAME
+        // CONSTRAINT, which only ALTER TABLE writes; ALTER DOMAIN has its own
+        // object type.
         if !matches!(
             rename_type,
-            ObjectType::ObjectTable | ObjectType::ObjectColumn
-        ) && !renames_table_constraint
-        {
+            ObjectType::ObjectTable | ObjectType::ObjectColumn | ObjectType::ObjectTabconstraint
+        ) {
             return Err(ParseError::not_supported(renamed_object_name(rename_type)));
         }
 
@@ -10498,9 +10498,8 @@ pub fn alter_table_check(parse_result: &ParseResult) -> Option<AlterTableCheck> 
         Node::RenameStmt(rename) if rename.missing_ok => {
             let renames_in_a_table = match ObjectType::try_from(rename.rename_type).ok()? {
                 ObjectType::ObjectTable => true,
-                ObjectType::ObjectColumn | ObjectType::ObjectTabconstraint => {
-                    rename.relation_type == ObjectType::ObjectTable as i32
-                }
+                ObjectType::ObjectTabconstraint => true,
+                ObjectType::ObjectColumn => rename.relation_type == ObjectType::ObjectTable as i32,
                 _ => false,
             };
             if !renames_in_a_table {
@@ -16864,6 +16863,8 @@ mod tests {
         assert_translates("ALTER TABLE IF EXISTS t RENAME COLUMN a TO b");
         assert_translates("ALTER TABLE t RENAME COLUMN a TO b");
         assert_translates("ALTER TABLE t RENAME TO u");
+        assert_translates("ALTER TABLE t RENAME CONSTRAINT a TO b");
+        assert_translates("ALTER TABLE IF EXISTS t RENAME CONSTRAINT a TO b");
     }
 
     #[test]
