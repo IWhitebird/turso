@@ -8,7 +8,8 @@ on:
   push:
     # check/* branches are throwaway branches, such as a test
     # without its fix, to see that the test fails.
-    branches: ["pg-compat", "check/**"]
+    # decision/* branches each code one option that the owner decides on.
+    branches: ["pg-compat", "check/**", "decision/**"]
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
