@@ -616,6 +616,10 @@ impl Dialect for PostgresDialect {
         true
     }
 
+    fn single_write_statement_is_concurrent(&self) -> bool {
+        true
+    }
+
     // FIXME(pg-catalog): PostgreSQL fires the row triggers of one event in
     // the order of their names. The trigger that a foreign key has on its
     // parent table has the name RI_ConstraintTrigger_a_<oid>, with the OID of

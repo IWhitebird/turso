@@ -485,6 +485,20 @@ pub trait Dialect: Send + Sync + 'static {
         name: &str,
     ) -> Vec<Dependent>;
 
+    /// Whether an INSERT, UPDATE or DELETE outside BEGIN ... COMMIT runs as a
+    /// concurrent transaction on an MVCC database, as a statement after
+    /// BEGIN CONCURRENT does. A statement that changes the schema is not
+    /// affected.
+    ///
+    /// SQLite gives such a statement the exclusive write lock. While one holds
+    /// it, every concurrent transaction that commits fails with a write-write
+    /// conflict, and the statement itself waits for the lock. A PostgreSQL
+    /// session starts every transaction as a concurrent one, so its single
+    /// statements must be concurrent too.
+    fn single_write_statement_is_concurrent(&self) -> bool {
+        false
+    }
+
     /// Whether a database of this dialect supports namespaces: the objects of
     /// a namespace are kept in the schema rows of the main database
     /// under names that encode the namespace's id, which the loader decodes

@@ -253,6 +253,9 @@ pub struct Statement {
     query_timeout_override: Option<Option<Duration>>,
     /// True once [Self::step] has returned a [Row].
     has_returned_row: bool,
+    /// Whether this execution started outside BEGIN ... COMMIT, so the
+    /// statement is the whole transaction.
+    started_outside_a_transaction: bool,
     /// Byte offset in the original SQL string where this statement ends.
     /// Used by sqlite3_prepare_v2 to set the *pzTail output parameter.
     tail_offset: usize,
@@ -368,6 +371,7 @@ impl Statement {
             busy_handler_state: None,
             query_timeout_override: None,
             has_returned_row: false,
+            started_outside_a_transaction: false,
             tail_offset,
             stepped: false,
             origin,
@@ -632,6 +636,13 @@ impl Statement {
             return self.drive_analyze_refresh(waker);
         }
         if matches!(self.state.execution_state, ProgramExecutionState::Init)
+            && !self.has_returned_row
+            && self.busy_handler_state.is_none()
+        {
+            self.started_outside_a_transaction = self.connection.get_auto_commit()
+                && matches!(self.connection.get_tx_state(), TransactionState::None);
+        }
+        if matches!(self.state.execution_state, ProgramExecutionState::Init)
             || !self.counted_as_active_root
             || self.busy_handler_state.is_some()
         {
@@ -807,6 +818,28 @@ impl Statement {
                     "auto_commit": self.connection.get_auto_commit(),
                     "tx_state": self.connection.get_tx_state()
                 }
+            );
+        }
+
+        const MAX_CONFLICT_RETRY: usize = 100;
+        for attempt in 0..MAX_CONFLICT_RETRY {
+            if !self.single_statement_lost_a_write_conflict(&res) {
+                break;
+            }
+            tracing::debug!("write-write conflict of a single statement: attempt={attempt}");
+            if let Err(err) = self
+                .rollback_autocommit_txn()
+                .and_then(|()| self.reprepare())
+            {
+                self.release_active_root_if_counted(true);
+                return Err(err);
+            }
+            res = self.program.step(
+                &mut self.state,
+                &self.connection,
+                &self.pager,
+                self.query_mode,
+                waker,
             );
         }
 
@@ -1165,6 +1198,25 @@ impl Statement {
             }
         };
         Ok(result)
+    }
+
+    /// Whether the statement failed with a write-write conflict that running
+    /// it again can resolve without the client noticing: it is the whole
+    /// transaction, it runs as a concurrent one, and it has returned no row.
+    /// PostgreSQL makes such a statement wait for the row lock instead.
+    fn single_statement_lost_a_write_conflict(
+        &self,
+        res: &std::result::Result<StepResult, Box<LimboError>>,
+    ) -> bool {
+        matches!(res, Err(err) if matches!(**err, LimboError::WriteWriteConflict))
+            && self.started_outside_a_transaction
+            && !self.has_returned_row
+            && self.origin.is_top_level()
+            && self.connection.get_auto_commit()
+            && self
+                .connection
+                .dialect_ref()
+                .single_write_statement_is_concurrent()
     }
 
     fn rollback_autocommit_txn(&mut self) -> Result<()> {

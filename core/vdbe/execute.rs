@@ -5127,7 +5127,17 @@ pub fn op_transaction_inner(
                             // statement, in concurrent mode. A plain BEGIN
                             // keeps the statement's mode and with it the
                             // SQLite-style exclusive upgrade on first write.
-                            let fresh_mode = if conn.begin_concurrent_is_pending() {
+                            // `change_cnt_on` is set for INSERT, UPDATE and
+                            // DELETE. A statement that changes the schema
+                            // keeps the exclusive lock.
+                            let single_statement_is_concurrent = program.change_cnt_on
+                                && matches!(tx_mode, TransactionMode::Write)
+                                && matches!(current_state, TransactionState::None)
+                                && conn.get_auto_commit()
+                                && conn.dialect_ref().single_write_statement_is_concurrent();
+                            let fresh_mode = if conn.begin_concurrent_is_pending()
+                                || single_statement_is_concurrent
+                            {
                                 TransactionMode::Concurrent
                             } else {
                                 *tx_mode
