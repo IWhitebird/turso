@@ -52,6 +52,41 @@ jobs:
         if: ${{ !cancelled() }}
         run: make -C postgres/conformance run-postgres
 
+  windows:
+    name: tursopg on Windows (build, smoke test, unit tests)
+    runs-on: windows-latest
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: "v1-fork-windows"
+      - name: Build tursopg
+        run: cargo build --release --package tursopg
+      - name: Upload tursopg.exe
+        uses: actions/upload-artifact@v4
+        with:
+          name: tursopg-windows-x86_64
+          path: target/release/tursopg.exe
+          retention-days: 14
+      - name: Run a statement from the command line
+        run: |
+          out=$(target/release/tursopg.exe smoke-cli.db "CREATE TABLE t (id int PRIMARY KEY, s text); INSERT INTO t VALUES (1, 'a'); SELECT s FROM t;")
+          echo "$out"
+          echo "$out" | grep -q a
+      - name: Serve a database and query it with psql
+        run: |
+          target/release/tursopg.exe --server 127.0.0.1:15432 smoke.db > server.log 2>&1 &
+          for i in $(seq 1 60); do (echo > /dev/tcp/127.0.0.1/15432) 2>/dev/null && break; sleep 1; done
+          psql="$PGBIN/psql"
+          "$psql" "postgres://smoke@127.0.0.1:15432/smoke" -v ON_ERROR_STOP=1 -c "CREATE TABLE t (id int PRIMARY KEY, j jsonb)" -c "INSERT INTO t VALUES (1, '{\"a\": 1}')" -c "SELECT json_build_array(id, j) FROM t"
+          cat server.log
+      - name: Unit tests of the PostgreSQL crates
+        run: cargo test --no-fail-fast -p turso_pg -p turso_pg_parser -p turso_pg_server -p turso_pg_typing -p turso_pg_tests
+
   postgres-unit-tests:
     name: Unit tests of the PostgreSQL crates
     runs-on: ubuntu-latest
