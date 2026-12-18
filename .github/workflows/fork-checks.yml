@@ -1,0 +1,128 @@
+name: Fork checks
+
+# The full checks of the pg-compat branch, on GitHub's own runners: the
+# upstream workflows run on Blacksmith runners, which a fork does not have.
+
+on:
+  workflow_dispatch:
+  push:
+    # check/* branches are throwaway branches, such as a test
+    # without its fix, to see that the test fails.
+    # decision/* branches each code one option that the owner decides on.
+    branches: ["pg-compat", "check/**", "decision/**"]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # With CI set, the Makefiles build the test tools with --release. These are
+  # not shipped binaries: they build faster without LTO.
+  CARGO_PROFILE_RELEASE_LTO: "false"
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+
+jobs:
+  postgres-conformance:
+    name: PostgreSQL conformance (tursopg and PostgreSQL 18)
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: "v1-fork"
+      - name: Build tursopg
+        run: make -C postgres/conformance build-tursopg
+      # The binary for local test runs against the fork, so that a laptop
+      # does not build it.
+      - name: Upload tursopg
+        uses: actions/upload-artifact@v4
+        with:
+          name: tursopg-linux-x86_64
+          path: target/release/tursopg
+          retention-days: 14
+      - name: Build test runner
+        run: make -C postgres/conformance build-runner
+      - name: Run tests against tursopg
+        run: make -C postgres/conformance run
+      - name: Run tests against PostgreSQL 18
+        if: ${{ !cancelled() }}
+        run: make -C postgres/conformance run-postgres
+
+  windows:
+    name: tursopg on Windows (build, smoke test, unit tests)
+    runs-on: windows-latest
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: "v1-fork-windows"
+      - name: Build tursopg
+        run: cargo build --release --package tursopg
+      - name: Upload tursopg.exe
+        uses: actions/upload-artifact@v4
+        with:
+          name: tursopg-windows-x86_64
+          path: target/release/tursopg.exe
+          retention-days: 14
+      - name: Run a statement from the command line
+        run: |
+          out=$(target/release/tursopg.exe smoke-cli.db "CREATE TABLE t (id int PRIMARY KEY, s text); INSERT INTO t VALUES (1, 'a'); SELECT s FROM t;")
+          echo "$out"
+          echo "$out" | grep -q a
+      - name: Serve a database and query it with psql
+        run: |
+          target/release/tursopg.exe --server 127.0.0.1:15432 smoke.db > server.log 2>&1 &
+          for i in $(seq 1 60); do (echo > /dev/tcp/127.0.0.1/15432) 2>/dev/null && break; sleep 1; done
+          psql="$PGBIN/psql"
+          "$psql" "postgres://smoke@127.0.0.1:15432/smoke" -v ON_ERROR_STOP=1 -c "CREATE TABLE t (id int PRIMARY KEY, j jsonb)" -c "INSERT INTO t VALUES (1, '{\"a\": 1}')" -c "SELECT json_build_array(id, j) FROM t"
+          cat server.log
+      - name: Unit tests of the PostgreSQL crates
+        run: cargo test --no-fail-fast -p turso_pg -p turso_pg_parser -p turso_pg_server -p turso_pg_typing -p turso_pg_tests
+
+  postgres-unit-tests:
+    name: Unit tests of the PostgreSQL crates
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: "v1-fork"
+      - name: Run tests
+        run: cargo test --no-fail-fast -p turso_pg -p turso_pg_parser -p turso_pg_server -p turso_pg_typing -p turso_pg_tests
+
+  sqlite-conformance:
+    name: SQLite conformance (the fork changes core)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: "v1-fork"
+      - name: Build test runner
+        run: make -C sqlite/conformance build-runner
+      - name: Run tests
+        run: make -C sqlite/conformance run-rust
+
+  lint:
+    name: Format and Clippy
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: "v1-fork"
+      - name: Format
+        run: cargo fmt --check
+      - name: Clippy
+        run: cargo clippy --workspace --all-features --all-targets -- --deny=warnings
